@@ -6,7 +6,8 @@ enum class Protocol(val label: String) {
 
 enum class DownloadState(val label: String) {
     QUEUED("Queued"), RESOLVING("Resolving"), DOWNLOADING("Downloading"),
-    PAUSED("Paused"), RETRYING("Retrying"), FINALIZING("Finalizing"), CHECKING("Checking"), SEEDING("Seeding"),
+    FETCHING_METADATA("Fetching metadata"), AWAITING_FILE_SELECTION("Choose files"),
+    WAITING_FOR_NETWORK("Waiting for Wi-Fi"), PAUSED("Paused"), RETRYING("Retrying"), FINALIZING("Finalizing"), CHECKING("Checking"), SEEDING("Seeding"),
     COMPLETED("Completed"), FAILED("Failed"), CANCELLED("Cancelled");
 
     val isHistory: Boolean
@@ -32,7 +33,8 @@ data class Download(
     val destination: String? = null,
 ) {
     val isSimulated: Boolean
-        get() = protocol != Protocol.HTTP || id.startsWith("sample-")
+        get() = id.startsWith("sample-") || protocol == Protocol.FTP ||
+            (protocol == Protocol.BITTORRENT && !id.startsWith("bt-"))
 
     val progress: Float?
         get() = when {

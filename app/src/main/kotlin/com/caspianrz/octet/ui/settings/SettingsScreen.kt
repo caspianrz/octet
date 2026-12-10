@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.caspianrz.octet.data.preferences.Appearance
+import com.caspianrz.octet.model.TorrentSettings
 import com.caspianrz.octet.ui.components.PageHeader
 import com.caspianrz.octet.ui.components.SecondaryText
 import com.caspianrz.octet.ui.components.SectionDivider
@@ -30,6 +31,10 @@ fun SettingsScreen(
     engineVersion: String?,
     onBack: () -> Unit,
     onAppearance: (Appearance) -> Unit,
+    torrentSettings: TorrentSettings,
+    onTorrentSettings: (TorrentSettings) -> Unit,
+    wifiOnly: Boolean,
+    onWifiOnly: (Boolean) -> Unit,
 ) {
     Column(
         Modifier.verticalScroll(rememberScrollState()),
@@ -51,9 +56,12 @@ fun SettingsScreen(
             }
         }
         SettingSection("Downloads", "Destination and queue controls are planned.")
-        SettingSection("BitTorrent", "Session and seeding controls are planned.")
-        SettingSection("Bandwidth", "Download and upload limits are planned.")
-        SettingSection("Network", "Connection preferences are planned.")
+        SectionDivider()
+        Text("BitTorrent", style = MaterialTheme.typography.titleMedium)
+        TorrentSettingsFields(torrentSettings, onTorrentSettings)
+        SectionDivider()
+        Text("Network", style = MaterialTheme.typography.titleMedium)
+        Toggle("Download and seed over Wi-Fi only", wifiOnly, onWifiOnly)
         SettingSection("Notifications", "Transfer notifications are planned.")
         SettingSection("About", "Native engine · ${engineVersion ?: "Loading…"}")
     }

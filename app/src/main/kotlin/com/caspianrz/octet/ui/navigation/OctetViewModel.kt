@@ -7,6 +7,10 @@ import com.caspianrz.octet.data.preferences.Appearance
 import com.caspianrz.octet.data.repository.DownloadRepository
 import com.caspianrz.octet.model.Download
 import com.caspianrz.octet.model.DownloadSource
+import com.caspianrz.octet.engine.TransferUpdate
+import com.caspianrz.octet.model.FilePriority
+import com.caspianrz.octet.model.TorrentDetails
+import com.caspianrz.octet.model.TorrentSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
@@ -20,6 +24,10 @@ data class OctetState(
     val engineVersion: String? = null,
     val error: String? = null,
     val submitting: Boolean = false,
+    val incoming: DownloadSource? = null,
+    val wifiOnly: Boolean = false,
+    val torrentSettings: TorrentSettings = TorrentSettings(),
+    val torrentStatistics: Map<String, TransferUpdate> = emptyMap(),
 )
 
 class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
@@ -27,6 +35,23 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
     val state = mutableState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            repository.wifiOnly.catch {
+                if (it !is IOException) throw it
+                report("Could not load network preferences.")
+            }.collect { wifiOnly -> mutableState.update { it.copy(wifiOnly = wifiOnly) } }
+        }
+        viewModelScope.launch {
+            repository.torrentSettings.catch {
+                if (it !is IOException) throw it
+                report("Could not load BitTorrent settings.")
+            }.collect { settings -> mutableState.update { it.copy(torrentSettings = settings) } }
+        }
+        viewModelScope.launch {
+            repository.torrentStatistics.collect { statistics ->
+                mutableState.update { it.copy(torrentStatistics = statistics) }
+            }
+        }
         viewModelScope.launch {
             repository.downloads.catch {
                 if (it !is SQLException && it !is IOException) throw it
@@ -70,9 +95,44 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
 
     fun retry(id: String) = perform("Could not retry the download.") { repository.retry(id) }
 
-    fun remove(id: String, onRemoved: () -> Unit) = perform("Could not remove the download.") {
-        repository.remove(id)
+    fun remove(id: String, deleteFiles: Boolean, onRemoved: () -> Unit) = perform("Could not remove the download.") {
+        repository.remove(id, deleteFiles)
         onRemoved()
+    }
+
+    fun present(source: DownloadSource) {
+        mutableState.update { it.copy(incoming = source) }
+    }
+
+    fun clearIncoming() {
+        mutableState.update { it.copy(incoming = null) }
+    }
+
+    suspend fun torrentDetails(id: String, advanced: Boolean): TorrentDetails? = try {
+        repository.torrentDetails(id, advanced)
+    } catch (_: IOException) {
+        null
+    }
+
+    fun priorities(id: String, values: Map<Int, FilePriority>, onSaved: () -> Unit) =
+        perform("Could not set file priorities.") {
+            repository.priorities(id, values)
+            onSaved()
+        }
+
+    fun recheck(id: String) = perform("Could not recheck the torrent.") { repository.recheck(id) }
+
+    fun reannounce(id: String) = perform("Could not contact trackers.") { repository.reannounce(id) }
+
+    fun torrentOptions(id: String, sequential: Boolean, settings: TorrentSettings) =
+        perform("Could not update torrent options.") { repository.torrentOptions(id, sequential, settings) }
+
+    fun setWifiOnly(enabled: Boolean) = perform("Could not save network preferences.") {
+        repository.setWifiOnly(enabled)
+    }
+
+    fun setTorrentSettings(settings: TorrentSettings) = perform("Could not save BitTorrent settings.") {
+        repository.setTorrentSettings(settings)
     }
 
     fun setAppearance(appearance: Appearance) = perform("Could not save appearance preferences.") {

@@ -4,7 +4,7 @@ import java.net.URI
 import java.net.URISyntaxException
 import java.util.Locale
 
-data class DownloadSource(val uri: String, val name: String, val protocol: Protocol) {
+data class DownloadSource(val uri: String, val name: String, val protocol: Protocol, val selectFiles: Boolean = false) {
     companion object {
         fun fromLink(input: String): DownloadSource? {
             val link = input.trim()
@@ -25,7 +25,7 @@ data class DownloadSource(val uri: String, val name: String, val protocol: Proto
                 val hasTopic = query.drop(1).split('&').any {
                     it.startsWith("xt=") && it.length > 3
                 }
-                if (!hasTopic) return null
+                if (link.length > 32768 || !hasTopic) return null
                 return DownloadSource(link, "Magnet download", protocol)
             }
             val host = uri.host ?: return null

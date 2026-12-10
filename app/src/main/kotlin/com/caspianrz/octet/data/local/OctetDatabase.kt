@@ -45,6 +45,13 @@ interface DownloadDao {
     """)
     suspend fun interruptHttp()
 
+    @Query("""
+        SELECT * FROM downloads WHERE protocol = 'BITTORRENT' AND id LIKE 'bt-%'
+        AND state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
+        ORDER BY createdAtMillis ASC, id ASC
+    """)
+    suspend fun recoverableTorrents(): List<DownloadRow>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun initialize(marker: Initialization): Long
 }

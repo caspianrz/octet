@@ -8,14 +8,26 @@ import com.caspianrz.octet.data.preferences.Appearance
 import com.caspianrz.octet.data.preferences.OctetPreferences
 import com.caspianrz.octet.engine.DownloadEngine
 import com.caspianrz.octet.engine.NativeEngine
+import com.caspianrz.octet.engine.TransferUpdate
 import com.caspianrz.octet.model.Download
 import com.caspianrz.octet.model.DownloadSource
 import com.caspianrz.octet.model.DownloadState
+import com.caspianrz.octet.model.FilePriority
+import com.caspianrz.octet.model.Protocol
+import com.caspianrz.octet.model.TorrentSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
@@ -30,18 +42,29 @@ class DownloadRepository(
     private val preferences: OctetPreferences,
     private val engine: DownloadEngine,
     applicationScope: CoroutineScope,
+    private val wifiConnected: Flow<Boolean> = flowOf(false),
 ) {
     private val dao = database.downloads()
     private val mutex = Mutex()
     private val live = mutableSetOf<String>()
     private var initialized = false
     val appearance = preferences.appearance
+    val torrentSettings = preferences.torrents
+    val wifiOnly = preferences.wifiOnly
+    private val torrentUpdates = MutableStateFlow<Map<String, TransferUpdate>>(emptyMap())
+    val torrentStatistics = torrentUpdates.asStateFlow()
     val downloads = flow {
         withContext(Dispatchers.IO) { mutex.withLock { initialize() } }
         emitAll(dao.observe().map { rows -> rows.map(DownloadRow::download) })
     }
 
     init {
+        applicationScope.launch(Dispatchers.IO) {
+            combine(wifiOnly, wifiConnected) { restrict, connected -> !restrict || connected }
+                .distinctUntilChanged().collect { allowed ->
+                    mutex.withLock { engine.setNetworkAllowed(allowed) }
+                }
+        }
         applicationScope.launch(Dispatchers.IO) {
             var changedOnly = true
             while (isActive) {
@@ -95,9 +118,46 @@ class DownloadRepository(
         }
     }
 
-    suspend fun remove(id: String) = modify {
+    suspend fun remove(id: String, deleteFiles: Boolean = false) = modify {
+        val download = dao.find(id)?.download ?: return@modify
+        if (download.protocol == Protocol.BITTORRENT && !download.isSimulated) {
+            engine.removeTorrent(id, deleteFiles, id in live)
+        } else if (id in live) {
+            engine.remove(id)
+        }
+        live.remove(id)
+        torrentUpdates.update { it - id }
         dao.remove(id)
-        if (live.remove(id)) engine.remove(id)
+    }
+
+    suspend fun torrentDetails(id: String, advanced: Boolean) = withContext(Dispatchers.IO) {
+        mutex.withLock { if (id in live) engine.torrentDetails(id, advanced) else null }
+    }
+
+    suspend fun priorities(id: String, values: Map<Int, FilePriority>) = modify {
+        if (id in live) engine.priorities(id, values)
+    }
+
+    suspend fun recheck(id: String) = modify {
+        if (id in live) engine.recheck(id)
+    }
+
+    suspend fun reannounce(id: String) = modify {
+        if (id in live) engine.reannounce(id)
+    }
+
+    suspend fun torrentOptions(id: String, sequential: Boolean, settings: TorrentSettings) = modify {
+        if (id in live) engine.torrentOptions(id, sequential, settings)
+    }
+
+    suspend fun setTorrentSettings(settings: TorrentSettings) = modify {
+        engine.configureTorrents(settings)
+        preferences.setTorrents(settings)
+    }
+
+    suspend fun setWifiOnly(enabled: Boolean) = modify {
+        engine.setNetworkAllowed(!enabled || wifiConnected.first())
+        preferences.setWifiOnly(enabled)
     }
 
     suspend fun setAppearance(appearance: Appearance) = preferences.setAppearance(appearance)
@@ -107,6 +167,18 @@ class DownloadRepository(
     private suspend fun initialize() {
         if (!initialized) {
             dao.interruptHttp()
+            engine.setNetworkAllowed(!wifiOnly.first() || wifiConnected.first())
+            engine.configureTorrents(torrentSettings.first())
+            for (row in dao.recoverableTorrents()) {
+                val download = row.download
+                try {
+                    engine.start(download)
+                    live.add(download.id)
+                    if (download.state == DownloadState.PAUSED) engine.pause(download)
+                } catch (error: IOException) {
+                    dao.update(DownloadRow(download.copy(state = DownloadState.FAILED, error = error.message)))
+                }
+            }
             initialized = true
         }
     }
@@ -121,7 +193,9 @@ class DownloadRepository(
                 val row = dao.find(update.id) ?: continue
                 val download = update.applyTo(row.download)
                 if (download != row.download) dao.update(DownloadRow(download))
-                if (download.state == DownloadState.COMPLETED || download.state == DownloadState.CANCELLED) {
+                if (download.protocol == Protocol.BITTORRENT) {
+                    torrentUpdates.update { it + (update.id to update) }
+                } else if (download.state == DownloadState.COMPLETED || download.state == DownloadState.CANCELLED) {
                     finished.add(update.id)
                 }
             }

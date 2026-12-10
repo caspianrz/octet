@@ -4,10 +4,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -15,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -26,9 +29,14 @@ import com.caspianrz.octet.ui.components.SectionDivider
 import com.caspianrz.octet.ui.components.TextAction
 
 @Composable
-fun AddScreen(submitting: Boolean, onBack: () -> Unit, onStart: (DownloadSource) -> Unit) {
-    var link by rememberSaveable { mutableStateOf("") }
-    var torrentUri by rememberSaveable { mutableStateOf<String?>(null) }
+fun AddScreen(submitting: Boolean, incoming: DownloadSource?, onBack: () -> Unit, onStart: (DownloadSource) -> Unit) {
+    var link by rememberSaveable(incoming?.uri) {
+        mutableStateOf(incoming?.uri?.takeIf { it.startsWith("magnet:", true) }.orEmpty())
+    }
+    var torrentUri by rememberSaveable(incoming?.uri) {
+        mutableStateOf(incoming?.uri?.takeIf { it.startsWith("content:") })
+    }
+    var selectFiles by rememberSaveable { mutableStateOf(false) }
     var displayName by rememberSaveable { mutableStateOf("") }
     var advanced by rememberSaveable { mutableStateOf(false) }
     var showError by rememberSaveable { mutableStateOf(false) }
@@ -45,7 +53,7 @@ fun AddScreen(submitting: Boolean, onBack: () -> Unit, onStart: (DownloadSource)
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         PageHeader("Add download", onBack)
-        SecondaryText("HTTP and HTTPS downloads are saved in Octet’s app storage.")
+        SecondaryText("Downloads are saved in Octet’s app storage.")
         OutlinedTextField(
             value = link,
             onValueChange = {
@@ -61,13 +69,18 @@ fun AddScreen(submitting: Boolean, onBack: () -> Unit, onStart: (DownloadSource)
             enabled = !submitting,
         )
         if (showError) SecondaryText("Enter an HTTP, HTTPS or magnet link, or choose a torrent file.")
-        TextAction("Choose torrent file (simulated)", { picker.launch(arrayOf("application/x-bittorrent", "application/octet-stream")) }, !submitting)
+        TextAction("Choose torrent file", { picker.launch(arrayOf("application/x-bittorrent", "application/octet-stream")) }, !submitting)
         if (torrentUri != null) {
             SecondaryText("Torrent document selected")
             TextAction("Clear selection", { torrentUri = null }, !submitting)
         }
         SectionDivider()
-        SecondaryText("BitTorrent entries are simulated.")
+        if (torrentUri != null || link.trimStart().startsWith("magnet:", true)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = selectFiles, onCheckedChange = { selectFiles = it }, enabled = !submitting)
+                Text("Choose files before downloading")
+            }
+        }
         TextAction(if (advanced) "Hide advanced options" else "Advanced options", { advanced = !advanced })
         if (advanced) {
             OutlinedTextField(
@@ -88,7 +101,7 @@ fun AddScreen(submitting: Boolean, onBack: () -> Unit, onStart: (DownloadSource)
                     showError = true
                 } else {
                     val name = displayName.trim().ifBlank { source.name }
-                    onStart(source.copy(name = name))
+                    onStart(source.copy(name = name, selectFiles = selectFiles && source.protocol == Protocol.BITTORRENT))
                 }
             },
             enabled = !submitting,

@@ -8,7 +8,7 @@ import java.util.UUID
 
 class FakeDownloadEngine : DownloadEngine {
     override fun enqueue(source: DownloadSource) = Download(
-        id = UUID.randomUUID().toString(),
+        id = "sample-${UUID.randomUUID()}",
         displayName = source.name,
         sourceUri = source.uri,
         protocol = source.protocol,

@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.caspianrz.octet.model.Download
+import com.caspianrz.octet.model.DownloadState
 import com.caspianrz.octet.ui.components.PageTitle
 import com.caspianrz.octet.ui.components.SecondaryText
 import com.caspianrz.octet.ui.components.SectionDivider
@@ -75,10 +76,12 @@ fun DownloadsScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(download.displayName, style = MaterialTheme.typography.titleMedium)
-                val protocol = download.protocol.label + if (download.isSimulated) " (simulated)" else ""
-                SecondaryText("$protocol · ${download.state.label} · ${progressLabel(download.progress)}")
+                val label = if (download.isSimulated) "Simulated · " else ""
+                SecondaryText("$label${download.state.label} · ${progressLabel(download.progress)}")
                 if (download.isSimulated) {
                     SecondaryText(speeds(download.downloadSpeed, download.uploadSpeed))
+                } else if (download.state == DownloadState.SEEDING) {
+                    SecondaryText("${bytes(download.uploadSpeed)}/s upload")
                 } else if (download.downloadSpeed > 0) {
                     SecondaryText("${bytes(download.downloadSpeed)}/s")
                 }

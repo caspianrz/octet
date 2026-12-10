@@ -1,6 +1,7 @@
 #include "octet/engine.hpp"
 #include "response.hpp"
 #include "storage.hpp"
+#include "../torrent/backend.hpp"
 
 #include <curl/curl.h>
 
@@ -370,13 +371,20 @@ bool active(TaskState state) {
            state == TaskState::Retrying || state == TaskState::Finalizing;
 }
 
-enum class Action { Add, Pause, Resume, Cancel, Retry, Remove };
+enum class Action {
+    Add, Pause, Resume, Cancel, Retry, Remove, AddTorrent, FilePriorities,
+    Recheck, Reannounce, TorrentOptions, TorrentDetails, TorrentSession, Network
+};
 
 struct Command {
     Action action;
     TaskId id;
     DownloadRequest request;
     bool deleteFiles = false;
+    TorrentRequest torrent;
+    std::vector<std::pair<int, FilePriority>> priorities;
+    TorrentOptions options;
+    TorrentSessionOptions sessionOptions;
 };
 
 }
@@ -397,11 +405,12 @@ public:
         if (command.id.empty() || command.id.size() > 128) return false;
         std::lock_guard lock(mutex_);
         if (stopped_) return false;
-        if (command.action == Action::Add && !ids_.try_emplace(command.id).second) return false;
+        const bool add = command.action == Action::Add || command.action == Action::AddTorrent;
+        if (add && !ids_.try_emplace(command.id).second) return false;
         try {
             commands_.push_back(std::move(command));
         } catch (...) {
-            if (command.action == Action::Add) ids_.erase(command.id);
+            if (add) ids_.erase(command.id);
             throw;
         }
         curl_multi_wakeup(multi_.get());
@@ -433,10 +442,17 @@ public:
         return result;
     }
 
+    std::shared_ptr<const TorrentDetails> details(const TaskId& id) {
+        std::lock_guard lock(mutex_);
+        const auto entry = ids_.find(id);
+        return entry == ids_.end() ? nullptr : entry->second.details;
+    }
+
 private:
     struct Published {
         std::optional<TaskSnapshot> view;
         bool changed = false;
+        std::shared_ptr<const TorrentDetails> details;
     };
 
     EngineConfig config_;
@@ -445,13 +461,28 @@ private:
     std::mutex mutex_;
     std::mutex joinMutex_;
     bool stopped_ = false;
+    bool networkAllowed_ = true;
     std::deque<Command> commands_;
     std::map<TaskId, Published> ids_;
     std::map<TaskId, Task> tasks_;
     std::deque<TaskId> queue_;
     std::unordered_map<CURL*, std::unique_ptr<Request>> requests_;
     std::mt19937 random_{std::random_device{}()};
+    std::unique_ptr<torrent::Backend> torrents_;
     std::jthread thread_;
+
+    void publish(const TaskSnapshot& view) {
+        std::lock_guard lock(mutex_);
+        const auto entry = ids_.find(view.id);
+        if (entry == ids_.end()) return;
+        entry->second.view = view;
+        entry->second.changed = true;
+    }
+
+    void forget(const TaskId& id) {
+        std::lock_guard lock(mutex_);
+        ids_.erase(id);
+    }
 
     void publish(Task& task) {
         auto& view = task.view;
@@ -466,10 +497,7 @@ private:
             view.downloadedBytes < *view.totalBytes) {
             view.remainingSeconds = 1 + (*view.totalBytes - view.downloadedBytes - 1) / view.downloadRate;
         }
-        std::lock_guard lock(mutex_);
-        auto& entry = ids_.at(view.id);
-        entry.view = view;
-        entry.changed = true;
+        publish(view);
     }
 
     void state(Task& task, TaskState next, TransferError error = {}) {
@@ -491,10 +519,96 @@ private:
     void queue(Task& task) {
         task.readyAt = {};
         queue_.push_back(task.view.id);
-        state(task, TaskState::Queued);
+        state(task, networkAllowed_ ? TaskState::Queued : TaskState::WaitingForNetwork);
     }
 
     void process(Command command) {
+        if (command.action == Action::Network) {
+            if (networkAllowed_ == command.deleteFiles) return;
+            networkAllowed_ = command.deleteFiles;
+            if (torrents_) torrents_->networkAllowed(networkAllowed_);
+            for (auto& [id, task] : tasks_) {
+                const auto current = task.view.state;
+                if (networkAllowed_ && current == TaskState::WaitingForNetwork) {
+                    state(task, TaskState::Queued);
+                } else if (!networkAllowed_ && active(current)) {
+                    stop(task);
+                    queue(task);
+                } else if (!networkAllowed_ && current == TaskState::Queued) {
+                    state(task, TaskState::WaitingForNetwork);
+                }
+            }
+            return;
+        }
+        if (command.action == Action::TorrentSession) {
+            config_.torrent = command.sessionOptions;
+            if (torrents_) torrents_->configure(config_.torrent);
+            return;
+        }
+        if (command.action == Action::AddTorrent) {
+            try {
+                if (!torrents_) {
+                    torrents_ = std::make_unique<torrent::Backend>(config_,
+                        [this](const TaskSnapshot& view) { publish(view); },
+                        [this](const TaskId& id) { forget(id); }, networkAllowed_);
+                }
+                torrents_->add(std::move(command.torrent));
+            } catch (const std::exception&) {
+                TaskSnapshot failure;
+                failure.id = command.id;
+                failure.protocol = Protocol::BitTorrent;
+                failure.displayName = command.torrent.displayName;
+                failure.state = TaskState::Failed;
+                failure.error.code = ErrorCode::Configuration;
+                publish(failure);
+            }
+            return;
+        }
+        if (torrents_) {
+            using TorrentAction = torrent::Action;
+            switch (command.action) {
+                case Action::Pause:
+                    if (torrents_->command(command.id, TorrentAction::Pause, false)) return;
+                    break;
+                case Action::Resume:
+                    if (torrents_->command(command.id, TorrentAction::Resume, false)) return;
+                    break;
+                case Action::Cancel:
+                    if (torrents_->command(command.id, TorrentAction::Cancel, false)) return;
+                    break;
+                case Action::Retry:
+                    if (torrents_->command(command.id, TorrentAction::Retry, false)) return;
+                    break;
+                case Action::Remove:
+                    if (torrents_->command(command.id, TorrentAction::Remove, command.deleteFiles)) return;
+                    break;
+                case Action::Recheck:
+                    torrents_->command(command.id, TorrentAction::Recheck, false);
+                    return;
+                case Action::Reannounce:
+                    torrents_->command(command.id, TorrentAction::Reannounce, false);
+                    return;
+                case Action::TorrentOptions:
+                    torrents_->options(command.id, command.options);
+                    return;
+                case Action::FilePriorities:
+                    torrents_->priorities(command.id, command.priorities);
+                    return;
+                case Action::TorrentDetails: {
+                    auto detail = torrents_->details(command.id, command.deleteFiles);
+                    std::lock_guard lock(mutex_);
+                    if (const auto i = ids_.find(command.id); i != ids_.end()) {
+                        i->second.details = std::move(detail);
+                    }
+                    return;
+                }
+                case Action::Add:
+                case Action::AddTorrent:
+                case Action::TorrentSession:
+                case Action::Network:
+                    break;
+            }
+        }
         if (command.action == Action::Add) {
             auto& task = tasks_.try_emplace(command.id, std::move(command.request)).first->second;
             if (!validUrl(task.view.sourceUrl)) {
@@ -523,12 +637,15 @@ private:
         }
 
         const auto entry = tasks_.find(command.id);
-        if (entry == tasks_.end()) return;
+        if (entry == tasks_.end()) {
+            if (command.action == Action::Remove) forget(command.id);
+            return;
+        }
         auto& task = entry->second;
         const auto current = task.view.state;
         switch (command.action) {
             case Action::Pause:
-                if (active(current) || current == TaskState::Queued) {
+                if (active(current) || current == TaskState::Queued || current == TaskState::WaitingForNetwork) {
                     sample(task, Clock::now());
                     stop(task);
                     std::erase(queue_, command.id);
@@ -542,7 +659,8 @@ private:
                 }
                 break;
             case Action::Cancel:
-                if (active(current) || current == TaskState::Queued || current == TaskState::Paused) {
+                if (active(current) || current == TaskState::Queued || current == TaskState::Paused ||
+                    current == TaskState::WaitingForNetwork) {
                     stop(task);
                     std::erase(queue_, command.id);
                     task.file.discard();
@@ -581,7 +699,7 @@ private:
                     ids_.erase(command.id);
                 }
                 break;
-            case Action::Add:
+            default:
                 break;
         }
     }
@@ -723,12 +841,12 @@ private:
         requests_.emplace(easy, std::move(request));
     }
 
-    void schedule() {
+    void schedule(unsigned activeTorrents) {
         const auto now = Clock::now();
         auto running = static_cast<unsigned>(std::ranges::count_if(tasks_, [](const auto& entry) {
             return active(entry.second.view.state);
         }));
-        while (running < config_.activeDownloads && !queue_.empty()) {
+        while (networkAllowed_ && running + activeTorrents < config_.activeDownloads && !queue_.empty()) {
             auto& task = tasks_.at(queue_.front());
             queue_.pop_front();
             task.sampledAt = now;
@@ -915,7 +1033,15 @@ private:
     void run() noexcept {
         try {
             while (nextCommands()) {
-                schedule();
+                unsigned activeTorrents = 0;
+                if (torrents_) {
+                    const auto activeHttp = std::ranges::count_if(tasks_, [](const auto& entry) {
+                        return active(entry.second.view.state);
+                    });
+                    const auto demand = std::min<std::size_t>(config_.activeDownloads, activeHttp + queue_.size());
+                    activeTorrents = torrents_->tick(static_cast<unsigned>(demand));
+                }
+                schedule(activeTorrents);
                 int running = 0;
                 if (curl_multi_perform(multi_.get(), &running) != CURLM_OK) {
                     throw std::runtime_error("libcurl multi failed");
@@ -955,7 +1081,7 @@ private:
         try {
             for (auto& [id, task] : tasks_) {
                 if (active(task.view.state) || task.view.state == TaskState::Paused ||
-                    task.view.state == TaskState::Queued) {
+                    task.view.state == TaskState::Queued || task.view.state == TaskState::WaitingForNetwork) {
                     task.checkpoint = {};
                     state(task, TaskState::Cancelled, {ErrorCode::Cancelled});
                 }
@@ -964,6 +1090,14 @@ private:
             // Incomplete files are still removed by task destruction.
         }
         tasks_.clear();
+        if (torrents_) {
+            try {
+                torrents_->shutdown();
+            } catch (...) {
+                // Still destroy the session when a checkpoint fails.
+            }
+            torrents_.reset();
+        }
     }
 };
 
@@ -974,6 +1108,45 @@ bool Engine::add(DownloadRequest request) {
     auto id = request.id;
     return worker_->post({Action::Add, std::move(id), std::move(request)});
 }
+
+bool Engine::addTorrent(TorrentRequest request) {
+    Command command{Action::AddTorrent, request.id, {}};
+    command.torrent = std::move(request);
+    return worker_->post(std::move(command));
+}
+
+bool Engine::setNetworkAllowed(bool allowed) {
+    return worker_->post({Action::Network, "network", {}, allowed});
+}
+
+bool Engine::configureTorrents(TorrentSessionOptions options) {
+    Command command{Action::TorrentSession, "session", {}};
+    command.sessionOptions = options;
+    return worker_->post(std::move(command));
+}
+
+bool Engine::setFilePriorities(TaskId id, std::vector<std::pair<int, FilePriority>> priorities) {
+    Command command{Action::FilePriorities, std::move(id), {}};
+    command.priorities = std::move(priorities);
+    return worker_->post(std::move(command));
+}
+
+bool Engine::torrentOptions(TaskId id, TorrentOptions options) {
+    Command command{Action::TorrentOptions, std::move(id), {}};
+    command.options = options;
+    return worker_->post(std::move(command));
+}
+
+bool Engine::requestTorrentDetails(TaskId id, bool includePeers) {
+    return worker_->post({Action::TorrentDetails, std::move(id), {}, includePeers});
+}
+
+std::shared_ptr<const TorrentDetails> Engine::torrentDetails(const TaskId& id) const {
+    return worker_->details(id);
+}
+
+bool Engine::recheck(TaskId id) { return worker_->post({Action::Recheck, std::move(id), {}}); }
+bool Engine::reannounce(TaskId id) { return worker_->post({Action::Reannounce, std::move(id), {}}); }
 
 bool Engine::pause(TaskId id) { return worker_->post({Action::Pause, std::move(id), {}}); }
 bool Engine::resume(TaskId id) { return worker_->post({Action::Resume, std::move(id), {}}); }
