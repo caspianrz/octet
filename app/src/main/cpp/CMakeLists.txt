@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(octet LANGUAGES CXX)
+project(octet LANGUAGES C CXX)
 
 set(OCTET_VERSION "0.1.0" CACHE STRING "Octet engine version")
 add_subdirectory(engine)

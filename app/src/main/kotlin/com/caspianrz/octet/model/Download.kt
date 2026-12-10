@@ -6,14 +6,14 @@ enum class Protocol(val label: String) {
 
 enum class DownloadState(val label: String) {
     QUEUED("Queued"), RESOLVING("Resolving"), DOWNLOADING("Downloading"),
-    PAUSED("Paused"), CHECKING("Checking"), SEEDING("Seeding"),
+    PAUSED("Paused"), RETRYING("Retrying"), FINALIZING("Finalizing"), CHECKING("Checking"), SEEDING("Seeding"),
     COMPLETED("Completed"), FAILED("Failed"), CANCELLED("Cancelled");
 
     val isHistory: Boolean
         get() = this == COMPLETED || this == FAILED || this == CANCELLED
 
     val canPause: Boolean
-        get() = !isHistory && this != PAUSED
+        get() = !isHistory && this != PAUSED && this != FINALIZING
 }
 
 data class Download(
@@ -28,7 +28,12 @@ data class Download(
     val downloadSpeed: Long = 0,
     val uploadSpeed: Long = 0,
     val createdAtMillis: Long,
+    val error: String? = null,
+    val destination: String? = null,
 ) {
+    val isSimulated: Boolean
+        get() = protocol != Protocol.HTTP || id.startsWith("sample-")
+
     val progress: Float?
         get() = when {
             state == DownloadState.COMPLETED || state == DownloadState.SEEDING -> 1f

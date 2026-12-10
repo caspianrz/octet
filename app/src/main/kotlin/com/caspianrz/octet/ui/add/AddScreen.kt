@@ -45,7 +45,7 @@ fun AddScreen(submitting: Boolean, onBack: () -> Unit, onStart: (DownloadSource)
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         PageHeader("Add download", onBack)
-        SecondaryText("Adds an entry to the simulated queue.")
+        SecondaryText("HTTP and HTTPS downloads are saved in Octet’s app storage.")
         OutlinedTextField(
             value = link,
             onValueChange = {
@@ -60,21 +60,21 @@ fun AddScreen(submitting: Boolean, onBack: () -> Unit, onStart: (DownloadSource)
             isError = showError,
             enabled = !submitting,
         )
-        if (showError) SecondaryText("Enter an HTTP, HTTPS, FTP or magnet link, or choose a torrent file.")
-        TextAction("Choose torrent file", { picker.launch(arrayOf("application/x-bittorrent", "application/octet-stream")) }, !submitting)
+        if (showError) SecondaryText("Enter an HTTP, HTTPS or magnet link, or choose a torrent file.")
+        TextAction("Choose torrent file (simulated)", { picker.launch(arrayOf("application/x-bittorrent", "application/octet-stream")) }, !submitting)
         if (torrentUri != null) {
             SecondaryText("Torrent document selected")
             TextAction("Clear selection", { torrentUri = null }, !submitting)
         }
         SectionDivider()
-        SecondaryText("Destination selection is planned.")
+        SecondaryText("BitTorrent entries are simulated.")
         TextAction(if (advanced) "Hide advanced options" else "Advanced options", { advanced = !advanced })
         if (advanced) {
             OutlinedTextField(
                 value = displayName,
                 onValueChange = { displayName = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Display name (optional)") },
+                label = { Text("Fallback filename (optional)") },
                 singleLine = true,
                 enabled = !submitting,
             )
@@ -84,7 +84,7 @@ fun AddScreen(submitting: Boolean, onBack: () -> Unit, onStart: (DownloadSource)
             onClick = {
                 val source = torrentUri?.let { DownloadSource(it, "Torrent document", Protocol.BITTORRENT) }
                     ?: DownloadSource.fromLink(link)
-                if (source == null) {
+                if (source == null || source.protocol == Protocol.FTP) {
                     showError = true
                 } else {
                     val name = displayName.trim().ifBlank { source.name }

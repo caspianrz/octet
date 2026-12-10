@@ -71,6 +71,8 @@ fun OctetApp(state: OctetState, model: OctetViewModel) {
                         onBack = back,
                         onPause = { model.pause(id) },
                         onResume = { model.resume(id) },
+                        onCancel = { model.cancel(id) },
+                        onRetry = { model.retry(id) },
                         onRemove = {
                             model.remove(id) {
                                 if (screen == Screen.DETAILS && selectedId == id) back()

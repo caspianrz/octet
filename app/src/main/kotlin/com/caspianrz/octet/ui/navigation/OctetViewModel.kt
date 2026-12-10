@@ -66,6 +66,10 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
 
     fun resume(id: String) = perform("Could not resume the download.") { repository.resume(id) }
 
+    fun cancel(id: String) = perform("Could not cancel the download.") { repository.cancel(id) }
+
+    fun retry(id: String) = perform("Could not retry the download.") { repository.retry(id) }
+
     fun remove(id: String, onRemoved: () -> Unit) = perform("Could not remove the download.") {
         repository.remove(id)
         onRemoved()

@@ -24,6 +24,7 @@ import com.caspianrz.octet.ui.components.SecondaryText
 import com.caspianrz.octet.ui.components.SectionDivider
 import com.caspianrz.octet.ui.components.TextAction
 import com.caspianrz.octet.ui.components.TransferProgress
+import com.caspianrz.octet.ui.components.bytes
 import com.caspianrz.octet.ui.components.progressLabel
 import com.caspianrz.octet.ui.components.speeds
 import com.caspianrz.octet.ui.theme.TouchTarget
@@ -43,9 +44,9 @@ fun DownloadsScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 PageTitle("octet")
-                SecondaryText("Simulated downloads")
                 SecondaryText("${active.size} active")
-                SecondaryText(speeds(active.sumOf { it.downloadSpeed }, active.sumOf { it.uploadSpeed }))
+                val rate = active.sumOf { if (it.isSimulated) 0L else it.downloadSpeed }
+                if (rate > 0) SecondaryText("${bytes(rate)}/s")
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TextAction("Add", onAdd)
                     TextAction("Settings", onSettings)
@@ -74,8 +75,13 @@ fun DownloadsScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(download.displayName, style = MaterialTheme.typography.titleMedium)
-                SecondaryText("${download.protocol.label} · ${download.state.label} · ${progressLabel(download.progress)}")
-                SecondaryText(speeds(download.downloadSpeed, download.uploadSpeed))
+                val protocol = download.protocol.label + if (download.isSimulated) " (simulated)" else ""
+                SecondaryText("$protocol · ${download.state.label} · ${progressLabel(download.progress)}")
+                if (download.isSimulated) {
+                    SecondaryText(speeds(download.downloadSpeed, download.uploadSpeed))
+                } else if (download.downloadSpeed > 0) {
+                    SecondaryText("${bytes(download.downloadSpeed)}/s")
+                }
                 TransferProgress(download.progress)
             }
             SectionDivider()

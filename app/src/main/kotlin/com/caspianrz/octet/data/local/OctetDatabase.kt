@@ -1,5 +1,6 @@
 package com.caspianrz.octet.data.local
 
+import androidx.room.AutoMigration
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Embedded
@@ -36,11 +37,23 @@ interface DownloadDao {
     @Query("DELETE FROM downloads WHERE id = :id")
     suspend fun remove(id: String)
 
+    @Query("""
+        UPDATE downloads SET state = 'FAILED', downloadSpeed = 0, totalBytes = NULL,
+        downloadedBytes = 0, error = 'The previous session ended. Retry to download from the beginning.'
+        WHERE protocol = 'HTTP' AND id NOT LIKE 'sample-%'
+        AND state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
+    """)
+    suspend fun interruptHttp()
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun initialize(marker: Initialization): Long
 }
 
-@Database(entities = [DownloadRow::class, Initialization::class], version = 1)
+@Database(
+    entities = [DownloadRow::class, Initialization::class],
+    version = 2,
+    autoMigrations = [AutoMigration(from = 1, to = 2)],
+)
 abstract class OctetDatabase : RoomDatabase() {
     abstract fun downloads(): DownloadDao
 }

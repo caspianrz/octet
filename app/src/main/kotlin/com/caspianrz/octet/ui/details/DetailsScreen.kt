@@ -2,7 +2,6 @@ package com.caspianrz.octet.ui.details
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -35,6 +34,8 @@ fun DetailsScreen(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onRemove: () -> Unit,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
 ) {
     var confirmRemove by rememberSaveable { mutableStateOf(false) }
     Column(
@@ -46,23 +47,29 @@ fun DetailsScreen(
             SecondaryText(if (loading) "Waiting for download" else "Download unavailable")
             return@Column
         }
-        SecondaryText("Simulated transfer · ${download.protocol.label}")
+        SecondaryText(if (download.isSimulated) "Simulated transfer · ${download.protocol.label}" else download.protocol.label)
         Text("${download.state.label} · ${progressLabel(download.progress)}")
         TransferProgress(download.progress)
         val total = download.totalBytes?.let(::bytes) ?: "Unknown"
         SecondaryText("${bytes(download.downloadedBytes)} downloaded · $total total")
         SecondaryText("Download speed · ${bytes(download.downloadSpeed)}/s")
-        SecondaryText("Upload speed · ${bytes(download.uploadSpeed)}/s")
+        download.error?.let { SecondaryText(it) }
+        if (download.destination != null) SecondaryText("Saved in Octet’s app storage")
         download.remainingSeconds?.let { SecondaryText("Estimated time remaining · ${it.seconds}") }
         if (download.protocol == Protocol.BITTORRENT) {
             SectionDivider()
             Text("BitTorrent", style = MaterialTheme.typography.titleMedium)
+            SecondaryText("Upload speed · ${bytes(download.uploadSpeed)}/s")
             SecondaryText("Uploaded · ${bytes(download.uploadedBytes)}")
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
+                !download.isSimulated && download.state == DownloadState.FAILED -> TextAction("Retry", onRetry)
                 download.state == DownloadState.PAUSED -> TextAction("Resume", onResume)
                 download.state.canPause -> TextAction("Pause", onPause)
+            }
+            if (!download.isSimulated && !download.state.isHistory && download.state != DownloadState.FINALIZING) {
+                TextAction("Cancel download", onCancel)
             }
             TextAction("Remove", { confirmRemove = true })
         }
