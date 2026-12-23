@@ -26,6 +26,9 @@ data class OctetState(
     val submitting: Boolean = false,
     val incoming: DownloadSource? = null,
     val wifiOnly: Boolean = false,
+    val destinationTree: String? = null,
+    val destinationSaving: Boolean = false,
+    val notificationPermissionRequested: Boolean = false,
     val torrentSettings: TorrentSettings = TorrentSettings(),
     val torrentStatistics: Map<String, TransferUpdate> = emptyMap(),
 )
@@ -35,6 +38,18 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
     val state = mutableState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            repository.notificationPermissionRequested.catch {
+                if (it !is IOException) throw it
+                report("Could not load notification preferences.")
+            }.collect { requested -> mutableState.update { it.copy(notificationPermissionRequested = requested) } }
+        }
+        viewModelScope.launch {
+            repository.destinationTree.catch {
+                if (it !is IOException) throw it
+                report("Could not load download destination.")
+            }.collect { tree -> mutableState.update { it.copy(destinationTree = tree) } }
+        }
         viewModelScope.launch {
             repository.wifiOnly.catch {
                 if (it !is IOException) throw it
@@ -126,6 +141,25 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
 
     fun torrentOptions(id: String, sequential: Boolean, settings: TorrentSettings) =
         perform("Could not update torrent options.") { repository.torrentOptions(id, sequential, settings) }
+
+    fun markNotificationPermissionRequested() = perform("Could not save notification preference.") {
+        repository.markNotificationPermissionRequested()
+    }
+
+    fun setDestination(treeUri: String?) {
+        if (state.value.destinationSaving) return
+        mutableState.update { it.copy(destinationSaving = true) }
+        perform("Could not save download destination.") {
+            try {
+                repository.setDestination(treeUri)
+                mutableState.update { it.copy(destinationTree = treeUri) }
+            } finally {
+                mutableState.update { it.copy(destinationSaving = false) }
+            }
+        }
+    }
+
+    fun retryExport(id: String) = perform("Could not retry saving the download.") { repository.retryExport(id) }
 
     fun setWifiOnly(enabled: Boolean) = perform("Could not save network preferences.") {
         repository.setWifiOnly(enabled)

@@ -29,7 +29,13 @@ import com.caspianrz.octet.ui.components.SectionDivider
 import com.caspianrz.octet.ui.components.TextAction
 
 @Composable
-fun AddScreen(submitting: Boolean, incoming: DownloadSource?, onBack: () -> Unit, onStart: (DownloadSource) -> Unit) {
+fun AddScreen(
+    submitting: Boolean,
+    incoming: DownloadSource?,
+    onBack: () -> Unit,
+    needsDestination: Boolean = false,
+    onStart: (DownloadSource) -> Unit,
+) {
     var link by rememberSaveable(incoming?.uri) {
         mutableStateOf(incoming?.uri?.takeIf { it.startsWith("magnet:", true) }.orEmpty())
     }
@@ -53,7 +59,10 @@ fun AddScreen(submitting: Boolean, incoming: DownloadSource?, onBack: () -> Unit
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         PageHeader("Add download", onBack)
-        SecondaryText("Downloads are saved in Octet’s app storage.")
+        SecondaryText("Completed downloads are saved to the destination in Settings.")
+        if (needsDestination) {
+            SecondaryText("This Android version needs a folder selected in Settings. You can receive files now and save them there later.")
+        }
         OutlinedTextField(
             value = link,
             onValueChange = {

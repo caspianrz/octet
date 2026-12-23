@@ -40,3 +40,32 @@ for HTTP/HTTPS, with concurrent downloads and validated byte ranges. See
 - The Android foundation, JNI bridge and HTTP/HTTPS engine are implemented.
 - Phase 4 introduces a libtorrent session, magnet and torrent metadata, and torrent tasks in the existing transfer model.
 - Later milestones cover background execution, durable pause and resume, shared protocol bandwidth scheduling, and export through Android's Storage Access Framework.
+
+### Download destination and progress notifications
+
+On Android 10 (API 29) and later, finished HTTP downloads and the selected files
+of completed or seeding torrents are copied automatically into **Downloads/Octet**
+using MediaStore. Octet keeps the native staging data private so torrent seeding,
+resume and rechecking continue to work. A separate public copy can use additional
+disk space. Removing a transfer from Octet does not delete exported public copies;
+the torrent's existing delete-files action concerns its private payload only.
+
+Choose another folder in Settings using Android's system folder picker. Android
+8–9 require a chosen folder; Android 11+ restricts selection of certain roots
+(including the Downloads root), so choose an allowed folder or use the default.
+The selected folder permission persists across launches. A destination setting
+applies to new downloads and to explicit retries of failed exports. A failure
+does not discard the staged file; choose/restore access to a folder, then use
+Retry save from download details. Copies already saved are not automatically
+re-created if deleted outside Octet. Torrent exports capture the file selection
+at first verified completion; subsequent selection changes do not replace
+already exported copies. A completed torrent from a pre-export Octet version
+may lack its selected-file manifest; Octet does not guess which private files
+were selected for those historical entries.
+
+Enable download notifications when prompted after adding a real download or
+from Settings. Notifications show actual received bytes and a total when known,
+with transfer and save outcomes kept separate; Android 13+ can deny permission
+without preventing downloads. These notifications run while Octet's app process
+is alive. They do not introduce a foreground service or guarantee downloads
+continue after Android terminates the process.

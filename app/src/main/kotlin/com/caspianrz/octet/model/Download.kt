@@ -30,7 +30,13 @@ data class Download(
     val uploadSpeed: Long = 0,
     val createdAtMillis: Long,
     val error: String? = null,
-    val destination: String? = null,
+    val destination: String? = null, // Private native staging path; never expose as public location.
+    val exportStatus: String? = null,
+    val exportError: String? = null,
+    val exportLocation: String? = null,
+    val exportUris: String? = null,
+    val exportManifest: String? = null,
+    val exportTreeUri: String? = null,
 ) {
     val isSimulated: Boolean
         get() = id.startsWith("sample-") || protocol == Protocol.FTP ||

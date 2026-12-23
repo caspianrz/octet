@@ -1,11 +1,15 @@
 package com.caspianrz.octet
 
+import android.net.Uri
+import android.os.Build
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.caspianrz.octet.data.local.OctetDatabase
 import com.caspianrz.octet.data.preferences.OctetPreferences
 import com.caspianrz.octet.data.repository.DownloadRepository
+import com.caspianrz.octet.data.storage.DownloadExporter
+import org.json.JSONArray
 import com.caspianrz.octet.engine.NativeDownloadEngine
 import com.caspianrz.octet.engine.NativeEngine
 import com.caspianrz.octet.model.DownloadSource
@@ -62,20 +66,38 @@ class NativeEngineTest {
             try {
                 runBlocking {
                     val scope = CoroutineScope(SupervisorJob())
+                    val preferences = OctetPreferences(context)
+                    val previousDestination = preferences.destinationTree.first()
                     try {
+                        preferences.setDestination(null)
                         val repository = DownloadRepository(
-                            database, OctetPreferences(context), NativeDownloadEngine(directory), scope,
+                            database, preferences, NativeDownloadEngine(directory), scope,
+                            exporter = DownloadExporter(context), stagingDirectory = directory,
                         )
                         repository.enqueue(requireNotNull(DownloadSource.fromLink(url)).copy(name = "é.bin"))
                         val transfer = withTimeout(15_000) {
-                            repository.downloads.first { rows -> rows.singleOrNull()?.state?.isHistory == true }.single()
+                            repository.downloads.first { rows -> rows.singleOrNull()?.let {
+                                it.state == DownloadState.FAILED || it.exportStatus in setOf("SAVED", "FAILED")
+                            } == true }.single()
                         }
                         assertEquals(transfer.error, DownloadState.COMPLETED, transfer.state)
                         assertEquals(payload.size.toLong(), transfer.downloadedBytes)
                         assertEquals("é.bin", transfer.displayName)
                         assertArrayEquals(payload, File(requireNotNull(transfer.destination)).readBytes())
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            assertEquals(transfer.exportError, "SAVED", transfer.exportStatus)
+                            val uri = Uri.parse(JSONArray(transfer.exportUris).getString(0))
+                            try {
+                                assertArrayEquals(payload, context.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+                            } finally {
+                                context.contentResolver.delete(uri, null, null)
+                            }
+                        } else {
+                            assertEquals("FAILED", transfer.exportStatus) // SAF folder is required on Android 8–9.
+                        }
                     } finally {
                         scope.coroutineContext[Job]?.cancelAndJoin()
+                        preferences.setDestination(previousDestination)
                     }
                 }
             } finally {

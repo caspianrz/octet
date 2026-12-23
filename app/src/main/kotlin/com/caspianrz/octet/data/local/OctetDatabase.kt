@@ -25,6 +25,9 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY createdAtMillis DESC, id ASC")
     fun observe(): Flow<List<DownloadRow>>
 
+    @Query("SELECT * FROM downloads WHERE protocol IN ('HTTP', 'BITTORRENT') AND id NOT LIKE 'sample-%' AND ((state IN ('COMPLETED', 'SEEDING') AND exportStatus IS NULL) OR exportStatus IN ('PENDING', 'SAVING'))")
+    suspend fun pendingExports(): List<DownloadRow>
+
     @Query("SELECT * FROM downloads WHERE id = :id")
     suspend fun find(id: String): DownloadRow?
 
@@ -58,8 +61,8 @@ interface DownloadDao {
 
 @Database(
     entities = [DownloadRow::class, Initialization::class],
-    version = 2,
-    autoMigrations = [AutoMigration(from = 1, to = 2)],
+    version = 3,
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)],
 )
 abstract class OctetDatabase : RoomDatabase() {
     abstract fun downloads(): DownloadDao

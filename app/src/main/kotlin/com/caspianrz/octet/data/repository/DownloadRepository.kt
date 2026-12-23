@@ -6,6 +6,8 @@ import com.caspianrz.octet.data.local.DownloadRow
 import com.caspianrz.octet.data.local.OctetDatabase
 import com.caspianrz.octet.data.preferences.Appearance
 import com.caspianrz.octet.data.preferences.OctetPreferences
+import com.caspianrz.octet.data.storage.DownloadExporter
+import com.caspianrz.octet.data.storage.validateExportPaths
 import com.caspianrz.octet.engine.DownloadEngine
 import com.caspianrz.octet.engine.NativeEngine
 import com.caspianrz.octet.engine.TransferUpdate
@@ -36,18 +38,27 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.io.File
+import org.json.JSONArray
 
 class DownloadRepository(
     private val database: OctetDatabase,
     private val preferences: OctetPreferences,
     private val engine: DownloadEngine,
-    applicationScope: CoroutineScope,
+    private val applicationScope: CoroutineScope,
+    private val exporter: DownloadExporter,
+    private val stagingDirectory: File,
     private val wifiConnected: Flow<Boolean> = flowOf(false),
 ) {
     private val dao = database.downloads()
     private val mutex = Mutex()
     private val live = mutableSetOf<String>()
     private var initialized = false
+    private val exporting = mutableSetOf<String>()
+    val destinationTree = preferences.destinationTree
+    val notificationPermissionRequested = preferences.notificationPermissionRequested
+
+    suspend fun markNotificationPermissionRequested() = preferences.markNotificationPermissionRequested()
     val appearance = preferences.appearance
     val torrentSettings = preferences.torrents
     val wifiOnly = preferences.wifiOnly
@@ -71,6 +82,7 @@ class DownloadRepository(
                 try {
                     mutex.withLock {
                         if (live.isNotEmpty()) syncTransfers(changedOnly)
+                        if (initialized) scheduleExports()
                     }
                     changedOnly = true
                 } catch (_: SQLException) {
@@ -84,7 +96,7 @@ class DownloadRepository(
     }
 
     suspend fun enqueue(source: DownloadSource) = modify {
-        val download = engine.enqueue(source)
+        val download = engine.enqueue(source).copy(exportTreeUri = destinationTree.first())
         dao.insert(DownloadRow(download))
         if (!download.isSimulated) {
             try {
@@ -120,6 +132,7 @@ class DownloadRepository(
 
     suspend fun remove(id: String, deleteFiles: Boolean = false) = modify {
         val download = dao.find(id)?.download ?: return@modify
+        if (id in exporting) throw IOException("Wait until Octet finishes saving the file.")
         if (download.protocol == Protocol.BITTORRENT && !download.isSimulated) {
             engine.removeTorrent(id, deleteFiles, id in live)
         } else if (id in live) {
@@ -135,10 +148,12 @@ class DownloadRepository(
     }
 
     suspend fun priorities(id: String, values: Map<Int, FilePriority>) = modify {
+        if (id in exporting) throw IOException("Wait until Octet finishes saving the selected files.")
         if (id in live) engine.priorities(id, values)
     }
 
     suspend fun recheck(id: String) = modify {
+        if (id in exporting) throw IOException("Wait until Octet finishes saving the selected files.")
         if (id in live) engine.recheck(id)
     }
 
@@ -158,6 +173,17 @@ class DownloadRepository(
     suspend fun setWifiOnly(enabled: Boolean) = modify {
         engine.setNetworkAllowed(!enabled || wifiConnected.first())
         preferences.setWifiOnly(enabled)
+    }
+
+    suspend fun setDestination(treeUri: String?) = preferences.setDestination(treeUri)
+
+    suspend fun retryExport(id: String) = modify {
+        val download = dao.find(id)?.download ?: return@modify
+        if (download.exportStatus != "FAILED" || id in exporting) return@modify
+        val updated = if (download.exportManifest == null) prepareExport(download)
+            else download.copy(exportStatus = "PENDING", exportError = null)
+        dao.update(DownloadRow(updated.copy(exportTreeUri = destinationTree.first())))
+        scheduleExports()
     }
 
     suspend fun setAppearance(appearance: Appearance) = preferences.setAppearance(appearance)
@@ -180,6 +206,7 @@ class DownloadRepository(
                 }
             }
             initialized = true
+            scheduleExports()
         }
     }
 
@@ -191,7 +218,9 @@ class DownloadRepository(
             for (update in updates) {
                 if (update.id !in live) continue
                 val row = dao.find(update.id) ?: continue
-                val download = update.applyTo(row.download)
+                var download = update.applyTo(row.download)
+                if (readyToExport(download) && download.exportStatus == null)
+                    download = prepareExport(download)
                 if (download != row.download) dao.update(DownloadRow(download))
                 if (download.protocol == Protocol.BITTORRENT) {
                     torrentUpdates.update { it + (update.id to update) }
@@ -203,6 +232,99 @@ class DownloadRepository(
         for (id in finished) {
             engine.remove(id)
             live.remove(id)
+        }
+    }
+
+    private fun readyToExport(download: Download) = !download.isSimulated &&
+        (download.state == DownloadState.COMPLETED || download.state == DownloadState.SEEDING)
+
+    // Capture the exact native selection while torrent metadata is available.
+    // Saved manifest is retained across process restarts and export retries.
+    private fun prepareExport(download: Download): Download {
+        if (!readyToExport(download)) return download
+        return try {
+            val root = stagingRoot(download)
+            val paths = if (download.protocol == Protocol.BITTORRENT) {
+                val details = engine.torrentDetails(download.id, false)
+                    ?: throw IOException("Torrent file metadata is unavailable. The received files are still in Octet.")
+                val selected = details.files.filter { it.priority != FilePriority.SKIP }
+                val paths = selected.map { it.path }
+                val validated = validateExportPaths(root, paths)
+                if (validated.zip(selected).any { (file, metadata) -> file.length != metadata.size })
+                    throw IOException("A selected torrent file is missing or incomplete. The received files are still in Octet.")
+                paths
+            } else {
+                val paths = listOf(File(requireNotNull(download.destination)).name)
+                validateExportPaths(root, paths)
+                paths
+            }
+            if (paths.isEmpty()) throw IOException("No selected files to save.")
+            download.copy(exportStatus = "PENDING", exportError = null,
+                exportManifest = JSONArray(paths).toString())
+        } catch (error: IOException) {
+            download.copy(exportStatus = "FAILED", exportError = error.message ?: "Could not locate received files.")
+        } catch (_: IllegalArgumentException) {
+            download.copy(exportStatus = "FAILED", exportError = "The received file path is unavailable.")
+        }
+    }
+
+    private fun stagingRoot(download: Download): File {
+        val destination = download.destination?.let(::File)
+            ?: throw IOException("The received file path is unavailable.")
+        val root = if (download.protocol == Protocol.BITTORRENT) destination
+            else destination.parentFile ?: throw IOException("The received file path is unavailable.")
+        val base = stagingDirectory.canonicalFile
+        val canonical = root.canonicalFile
+        if (!canonical.path.startsWith(base.path + File.separator))
+            throw IOException("The received file path is outside Octet storage.")
+        return canonical
+    }
+
+    private suspend fun scheduleExports() {
+        for (row in dao.pendingExports()) {
+            var download = row.download
+            if (download.isSimulated || download.id in exporting) continue
+            if (download.exportManifest == null) {
+                // A migrated completed HTTP download can be exported from its
+                // retained staging file. Never guess a legacy torrent's selection.
+                if (download.protocol == Protocol.BITTORRENT && download.id in live)
+                    continue // Wait for a fresh native verified-completion update.
+                download = prepareExport(download)
+                dao.update(DownloadRow(download))
+            }
+            if (download.exportStatus !in setOf("PENDING", "SAVING") || download.exportManifest == null) continue
+            val snapshot = download.copy(exportStatus = "SAVING", exportError = null)
+            dao.update(DownloadRow(snapshot))
+            exporting.add(snapshot.id)
+            applicationScope.launch(Dispatchers.IO) {
+                val result = try {
+                    val manifest = JSONArray(snapshot.exportManifest)
+                    val paths = List(manifest.length()) { manifest.getString(it) }
+                    val exported = exporter.export(snapshot.id, stagingRoot(snapshot), paths, snapshot.exportTreeUri)
+                    snapshot.copy(exportStatus = "SAVED", exportLocation = exported.location,
+                        exportUris = JSONArray(exported.uris).toString(), exportError = null)
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    snapshot.copy(exportStatus = "FAILED", exportError = error.message
+                        ?: "Could not save the received files. Choose a destination and retry.")
+                }
+                withContext(NonCancellable) {
+                    mutex.withLock {
+                        try {
+                            dao.find(snapshot.id)?.download?.let { current ->
+                                dao.update(DownloadRow(current.copy(
+                                    exportStatus = result.exportStatus, exportError = result.exportError,
+                                    exportLocation = result.exportLocation, exportUris = result.exportUris,
+                                )))
+                            }
+                        } catch (_: SQLException) {
+                            // The durable export journal lets a subsequent sync recover this result.
+                        } finally {
+                            exporting.remove(snapshot.id)
+                        }
+                    }
+                }
+            }
         }
     }
 
