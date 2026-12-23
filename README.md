@@ -12,11 +12,7 @@ clearly labelled simulated entries.
 
 ## Build
 
-Use an Android Studio release that supports AGP 9.5, or a terminal with a compatible JDK (verified with Temurin 26.0.2.1). Install Android SDK Platform 37.0, Build-Tools 36.0.0, Platform-Tools 37.0.3, NDK 30.0.16248370, and SDK CMake 4.1.2. Set `ANDROID_HOME` or let Android Studio create a local SDK configuration. The first build needs access to Gradle's distribution server, the repositories declared in the build, and the pinned native archives. The app supports Android 8.0 and up on `arm64-v8a`, `armeabi-v7a`, and `x86_64`. See [native dependency setup](third_party/README.md).
-
-On Windows, prepare the Android OpenSSL bundle before the first sync. It uses
-target-native static libraries and requires no GNU Make or Perl on Windows.
-See [native dependency setup](third_party/README.md#android-openssl-on-windows).
+Use an Android Studio release that supports AGP 9.5, or a terminal with a compatible JDK (verified with Temurin 26.0.2.1). Install Android SDK Platform 37.0, Build-Tools 36.0.0, Platform-Tools 37.0.3, NDK 30.0.16248370, and SDK CMake 4.1.2. Set `ANDROID_HOME` or let Android Studio create a local SDK configuration. The first build needs access to Gradle's distribution server, the repositories declared in the build, and the pinned native archives. The app supports Android 8.0 and up on `arm64-v8a`, `armeabi-v7a`, and `x86_64`. See [native dependency setup](third_party/README.md). All Android native dependencies build from source through CMake/Ninja; no separate GNU Make or Perl installation or prebuilt crypto bundle is needed. On Windows, run `gradlew.bat` in place of `./gradlew`, or simply sync and build in Android Studio.
 
 ```sh
 ./gradlew assembleDebug
