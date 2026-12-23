@@ -34,6 +34,7 @@ fun AddScreen(
     incoming: DownloadSource?,
     onBack: () -> Unit,
     needsDestination: Boolean = false,
+    destinationLabel: String = "",
     onStart: (DownloadSource) -> Unit,
 ) {
     var link by rememberSaveable(incoming?.uri) {
@@ -59,9 +60,10 @@ fun AddScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         PageHeader("Add download", onBack)
-        SecondaryText("Choose where to save this download before it starts.")
+        SecondaryText("Save destination · $destinationLabel")
+        SecondaryText("You can change the destination in download details while the transfer is active.")
         if (needsDestination) {
-            SecondaryText("This Android version requires choosing a folder before starting.")
+            SecondaryText("Choose a shared folder in download details on this Android version. You can receive files now and save them later.")
         }
         OutlinedTextField(
             value = link,

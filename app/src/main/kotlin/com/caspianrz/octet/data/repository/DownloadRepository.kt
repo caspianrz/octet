@@ -95,9 +95,17 @@ class DownloadRepository(
         }
     }
 
+    suspend fun enqueuePreferred(source: DownloadSource) = modify {
+        enqueueLocked(source, destinationTree.first())
+    }
+
     suspend fun enqueue(source: DownloadSource, treeUri: String?) = modify {
-        // The user explicitly chose this destination for this task. A later
-        // change to the preferred destination cannot change this record.
+        enqueueLocked(source, treeUri)
+    }
+
+    private suspend fun enqueueLocked(source: DownloadSource, treeUri: String?) {
+        // Snapshot the preferred (or explicitly selected) folder when the
+        // transfer starts. Later changes to Settings cannot reroute the task.
         val download = engine.enqueue(source).copy(exportTreeUri = treeUri)
         dao.insert(DownloadRow(download))
         if (!download.isSimulated) {
@@ -179,6 +187,19 @@ class DownloadRepository(
 
     suspend fun setDestination(treeUri: String?) = preferences.setDestination(treeUri)
 
+    suspend fun changeDestination(id: String, treeUri: String?) = modify {
+        val download = dao.find(id)?.download ?: throw IOException("Download no longer exists.")
+        // Serialize with native completion polling and scheduling under the same
+        // mutex. Never redirect a published, failed, or in-flight export.
+        if (download.state.isHistory || download.state == DownloadState.SEEDING ||
+            download.state == DownloadState.FINALIZING || download.exportStatus != null || id in exporting) {
+            throw IOException("The download has already reached its save stage.")
+        }
+        if (download.exportTreeUri != treeUri) {
+            dao.update(DownloadRow(download.copy(exportTreeUri = treeUri)))
+        }
+    }
+
     suspend fun retryExport(id: String) = modify {
         retryExportLocked(id, replaceDestination = false, treeUri = null)
     }
@@ -189,7 +210,10 @@ class DownloadRepository(
 
     private suspend fun retryExportLocked(id: String, replaceDestination: Boolean, treeUri: String?) {
         val download = dao.find(id)?.download ?: return
-        if (download.exportStatus != "FAILED" || id in exporting) return
+        if (download.exportStatus != "FAILED" || id in exporting) {
+            if (replaceDestination) throw IOException("The save is no longer available to retry.")
+            return
+        }
         val selected = if (replaceDestination) download.copy(exportTreeUri = treeUri) else download
         val updated = if (selected.exportManifest == null) prepareExport(selected)
             else selected.copy(exportStatus = "PENDING", exportError = null)

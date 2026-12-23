@@ -89,12 +89,12 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
         }
     }
 
-    fun enqueue(source: DownloadSource, treeUri: String?, onAdded: () -> Unit) {
+    fun enqueue(source: DownloadSource, onAdded: () -> Unit) {
         if (state.value.submitting) return
         mutableState.update { it.copy(submitting = true) }
         perform("Could not queue the download.") {
             try {
-                repository.enqueue(source, treeUri)
+                repository.enqueuePreferred(source)
                 onAdded()
             } finally {
                 mutableState.update { it.copy(submitting = false) }
@@ -159,9 +159,28 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
         }
     }
 
+    fun changeDestination(id: String, treeUri: String?) =
+        changeTaskDestination("Could not change this destination. The download may have reached its save stage.") {
+            repository.changeDestination(id, treeUri)
+        }
+
     fun retryExport(id: String) = perform("Could not retry saving the download.") { repository.retryExport(id) }
     fun retryExportAt(id: String, treeUri: String?) =
-        perform("Could not retry saving at the selected destination.") { repository.retryExportAt(id, treeUri) }
+        changeTaskDestination("Could not retry saving at the selected destination.") {
+            repository.retryExportAt(id, treeUri)
+        }
+
+    private fun changeTaskDestination(error: String, action: suspend () -> Unit) {
+        if (state.value.destinationSaving) return
+        mutableState.update { it.copy(destinationSaving = true) }
+        perform(error) {
+            try {
+                action()
+            } finally {
+                mutableState.update { it.copy(destinationSaving = false) }
+            }
+        }
+    }
 
     fun setWifiOnly(enabled: Boolean) = perform("Could not save network preferences.") {
         repository.setWifiOnly(enabled)

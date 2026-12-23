@@ -43,23 +43,25 @@ for HTTP/HTTPS, with concurrent downloads and validated byte ranges. See
 
 ### Download destination and progress notifications
 
-Before starting each HTTP or BitTorrent download, Octet asks where to save
-the files. On Android 10 (API 29) and later, choose **Downloads/Octet** to copy
+HTTP and BitTorrent downloads start immediately using the preferred destination
+in Settings. On Android 10 (API 29) and later, **Downloads/Octet** is the default;
 finished HTTP downloads and the selected files of completed or seeding torrents
-into public Downloads using MediaStore. Octet keeps the native staging data private so torrent seeding,
+are copied into public Downloads using MediaStore. Octet keeps the native staging data private so torrent seeding,
 resume and rechecking continue to work. A separate public copy can use additional
 disk space. Removing a transfer from Octet does not delete exported public copies;
 the torrent's existing delete-files action concerns its private payload only.
 
-Choose a preferred folder in Settings using Android's system folder picker; it
-is suggested in each new download's destination prompt, which also allows a
-different folder. Android 8–9 require a chosen folder; Android 11+ restricts
-selection of certain roots (including the Downloads root), so choose an allowed
-folder or use the public Downloads option. Folder access persists across
-launches. Each download records its explicitly selected destination; changing
-the preferred folder never reroutes existing transfers. A failed save does not
-discard the staged file. Retry its original destination from download details,
-or explicitly choose another destination for that task. Copies already saved are not automatically
+Choose a preferred folder in Settings using Android's system folder picker.
+The download's Details page also lets you change its own destination while it
+is active, without restarting the transfer. Android 8–9 can receive files into
+private staging, but need a chosen folder before exporting; Android 11+
+restricts selection of certain roots (including the Downloads root), so choose
+an allowed folder or use the public Downloads option. Folder access persists
+across launches. Each download records its own destination; changing the
+preferred folder never reroutes existing transfers. A destination cannot change
+once the save stage begins. A failed save does not discard the staged file.
+Retry its original destination from download details, or explicitly choose
+another destination for that task. Copies already saved are not automatically
 re-created if deleted outside Octet. Torrent exports capture the file selection
 at first verified completion; subsequent selection changes do not replace
 already exported copies. A completed torrent from a pre-export Octet version

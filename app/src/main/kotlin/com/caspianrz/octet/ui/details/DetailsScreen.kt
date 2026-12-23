@@ -43,6 +43,10 @@ fun DetailsScreen(
     onRetry: () -> Unit,
     onRetryExport: () -> Unit = {},
     onChooseDestination: () -> Unit = {},
+    onChangeDestination: () -> Unit = {},
+    canUsePublicDestination: Boolean = false,
+    onUsePublicDestination: () -> Unit = {},
+    onRetryExportPublic: () -> Unit = {},
     onOpenExport: (String) -> Unit = {},
     destinationLabel: String = "",
     destinationSaving: Boolean = false,
@@ -89,22 +93,32 @@ fun DetailsScreen(
                         if (fileCount > 1000) SecondaryText("Find the exported files in the saved folder.")
                     }
                 }
-                "PENDING", "SAVING" -> SecondaryText("Transfer received · saving files to your destination")
+                "PENDING", "SAVING" -> SecondaryText("Transfer received · saving to $destinationLabel")
                 "FAILED" -> {
                     Text("Could not save files")
                     SecondaryText(download.exportError ?: "Retry the save or choose a writable destination.")
                     SecondaryText("Octet does not delete private source files when a save fails.")
                     SecondaryText("Retry destination · $destinationLabel")
                     if (destinationSaving) SecondaryText("Updating destination…")
-                    TextAction("Choose another destination", onChooseDestination, !destinationSaving)
+                    TextAction("Choose another folder and retry", onChooseDestination, !destinationSaving)
+                    if (canUsePublicDestination) {
+                        TextAction("Use Downloads/Octet and retry", onRetryExportPublic, !destinationSaving)
+                    }
                     TextAction("Retry save", onRetryExport, !destinationSaving)
                 }
-                else -> if (download.destination != null) {
+                else -> {
+                    SecondaryText("Save destination · $destinationLabel")
                     if (download.state == DownloadState.COMPLETED || download.state == DownloadState.SEEDING) {
                         SecondaryText("Received in Octet’s storage · not yet saved to a shared folder")
                         SecondaryText("Waiting for Octet to prepare the save.")
-                    } else {
-                        SecondaryText("Working files are in Octet’s private storage")
+                    } else if (!download.state.isHistory && download.state != DownloadState.FINALIZING) {
+                        TextAction("Change save folder", onChangeDestination, !destinationSaving)
+                        if (canUsePublicDestination) {
+                            TextAction("Use Downloads/Octet", onUsePublicDestination, !destinationSaving)
+                        }
+                        if (download.destination != null) {
+                            SecondaryText("Working files are in Octet’s private storage")
+                        }
                     }
                 }
             }

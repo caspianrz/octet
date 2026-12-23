@@ -70,7 +70,7 @@ fun SettingsScreen(
         SecondaryText("Suggested folder")
         Text(destinationLabel)
         if (needsDestination) SecondaryText("Choose a folder to save completed downloads on this Android version.")
-        SecondaryText("Octet suggests this folder when you start a download. You can choose a different destination each time.")
+        SecondaryText("New downloads start with this destination. You can change the save folder while a download is active.")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             SecondaryText("Android does not allow choosing the root Downloads folder. Select a subfolder or use the default destination.")
         }
