@@ -67,14 +67,12 @@ class NativeEngineTest {
                 runBlocking {
                     val scope = CoroutineScope(SupervisorJob())
                     val preferences = OctetPreferences(context)
-                    val previousDestination = preferences.destinationTree.first()
                     try {
-                        preferences.setDestination(null)
                         val repository = DownloadRepository(
                             database, preferences, NativeDownloadEngine(directory), scope,
                             exporter = DownloadExporter(context), stagingDirectory = directory,
                         )
-                        repository.enqueue(requireNotNull(DownloadSource.fromLink(url)).copy(name = "é.bin"))
+                        repository.enqueue(requireNotNull(DownloadSource.fromLink(url)).copy(name = "é.bin"), treeUri = null)
                         val transfer = withTimeout(15_000) {
                             repository.downloads.first { rows -> rows.singleOrNull()?.let {
                                 it.state == DownloadState.FAILED || it.exportStatus in setOf("SAVED", "FAILED")
@@ -97,7 +95,6 @@ class NativeEngineTest {
                         }
                     } finally {
                         scope.coroutineContext[Job]?.cancelAndJoin()
-                        preferences.setDestination(previousDestination)
                     }
                 }
             } finally {

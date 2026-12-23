@@ -96,7 +96,7 @@ fun DetailsScreen(
                     SecondaryText("Octet does not delete private source files when a save fails.")
                     SecondaryText("Retry destination · $destinationLabel")
                     if (destinationSaving) SecondaryText("Updating destination…")
-                    TextAction("Choose destination", onChooseDestination, !destinationSaving)
+                    TextAction("Choose another destination", onChooseDestination, !destinationSaving)
                     TextAction("Retry save", onRetryExport, !destinationSaving)
                 }
                 else -> if (download.destination != null) {

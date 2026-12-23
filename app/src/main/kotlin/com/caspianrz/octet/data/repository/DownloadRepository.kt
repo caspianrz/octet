@@ -95,8 +95,10 @@ class DownloadRepository(
         }
     }
 
-    suspend fun enqueue(source: DownloadSource) = modify {
-        val download = engine.enqueue(source).copy(exportTreeUri = destinationTree.first())
+    suspend fun enqueue(source: DownloadSource, treeUri: String?) = modify {
+        // The user explicitly chose this destination for this task. A later
+        // change to the preferred destination cannot change this record.
+        val download = engine.enqueue(source).copy(exportTreeUri = treeUri)
         dao.insert(DownloadRow(download))
         if (!download.isSimulated) {
             try {
@@ -178,11 +180,20 @@ class DownloadRepository(
     suspend fun setDestination(treeUri: String?) = preferences.setDestination(treeUri)
 
     suspend fun retryExport(id: String) = modify {
-        val download = dao.find(id)?.download ?: return@modify
-        if (download.exportStatus != "FAILED" || id in exporting) return@modify
-        val updated = if (download.exportManifest == null) prepareExport(download)
-            else download.copy(exportStatus = "PENDING", exportError = null)
-        dao.update(DownloadRow(updated.copy(exportTreeUri = destinationTree.first())))
+        retryExportLocked(id, replaceDestination = false, treeUri = null)
+    }
+
+    suspend fun retryExportAt(id: String, treeUri: String?) = modify {
+        retryExportLocked(id, replaceDestination = true, treeUri = treeUri)
+    }
+
+    private suspend fun retryExportLocked(id: String, replaceDestination: Boolean, treeUri: String?) {
+        val download = dao.find(id)?.download ?: return
+        if (download.exportStatus != "FAILED" || id in exporting) return
+        val selected = if (replaceDestination) download.copy(exportTreeUri = treeUri) else download
+        val updated = if (selected.exportManifest == null) prepareExport(selected)
+            else selected.copy(exportStatus = "PENDING", exportError = null)
+        dao.update(DownloadRow(updated))
         scheduleExports()
     }
 

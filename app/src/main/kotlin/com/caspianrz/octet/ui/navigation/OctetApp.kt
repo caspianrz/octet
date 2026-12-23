@@ -10,7 +10,11 @@ import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -40,9 +44,11 @@ import com.caspianrz.octet.notifications.DownloadNotifications
 import org.json.JSONArray
 import androidx.compose.ui.unit.dp
 import com.caspianrz.octet.ui.add.AddScreen
+import com.caspianrz.octet.ui.components.SecondaryText
 import com.caspianrz.octet.ui.components.TextAction
 import com.caspianrz.octet.ui.details.DetailsScreen
 import com.caspianrz.octet.ui.details.TorrentFilesScreen
+import com.caspianrz.octet.model.DownloadSource
 import com.caspianrz.octet.model.Protocol
 import com.caspianrz.octet.model.TorrentDetails
 import kotlinx.coroutines.Dispatchers
@@ -99,19 +105,19 @@ fun OctetApp(state: OctetState, model: OctetViewModel) {
             }
         }
     }
-    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
-                model.setDestination(uri.toString())
-            } catch (_: SecurityException) {
-                actionError = "Octet could not keep permission to this folder. Choose a writable folder instead."
-            } catch (_: IllegalArgumentException) {
-                actionError = "This folder does not support persistent access. Choose another folder."
-            }
+    fun persistFolder(uri: Uri): Boolean {
+        return try {
+            context.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+            true
+        } catch (_: RuntimeException) {
+            actionError = "Octet could not keep permission to this folder. Choose a writable folder instead."
+            false
         }
+    }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null && persistFolder(uri)) model.setDestination(uri.toString())
     }
     val chooseDestination: () -> Unit = {
         try {
@@ -120,26 +126,33 @@ fun OctetApp(state: OctetState, model: OctetViewModel) {
             actionError = "No system folder picker is available."
         }
     }
-    val defaultDestination = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Downloads/Octet" else "No folder selected"
-    val tree = state.destinationTree
-    val destinationLabel by produceState(tree?.let { "Selected folder" } ?: defaultDestination, tree) {
-        value = if (tree == null) defaultDestination else "Selected folder"
-        if (tree != null) {
-            val name = withContext(Dispatchers.IO) {
-                try {
-                    val uri = Uri.parse(tree)
-                    val id = DocumentsContract.getTreeDocumentId(uri)
-                    val document = DocumentsContract.buildDocumentUriUsingTree(uri, id)
-                    context.contentResolver.query(
-                        document, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null,
-                    )?.use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
-                    }
-                } catch (_: RuntimeException) {
-                    null
-                }
+    val publicDownloads = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+    val destinationLabel = resolvedDestinationLabel(state.destinationTree)
+    // Only primitive saveable values are kept while the system picker is open.
+    // The transfer is not enqueued until the destination dialog is confirmed.
+    var pendingSource by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    var retryDestinationId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedDestination by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingDestinationLabel = resolvedDestinationLabel(selectedDestination)
+    fun dismissDestinationDialog() {
+        pendingSource = null
+        retryDestinationId = null
+        selectedDestination = null
+    }
+    val taskFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null && (pendingSource != null || retryDestinationId != null) && persistFolder(uri)) {
+            selectedDestination = uri.toString()
+        }
+    }
+    fun hasDestinationPermission(tree: String?): Boolean {
+        if (tree == null) return publicDownloads
+        return try {
+            val uri = Uri.parse(tree)
+            context.contentResolver.persistedUriPermissions.any {
+                it.uri == uri && it.isReadPermission && it.isWritePermission
             }
-            if (name != null) value = name
+        } catch (_: RuntimeException) {
+            false
         }
     }
 
@@ -149,6 +162,7 @@ fun OctetApp(state: OctetState, model: OctetViewModel) {
     var advanced by rememberSaveable(selectedId) { mutableStateOf(false) }
     var details by remember(selectedId) { mutableStateOf<TorrentDetails?>(null) }
     val selected = state.downloads?.find { it.id == selectedId }
+    val taskDestinationLabel = resolvedDestinationLabel(selected?.exportTreeUri)
     val isTorrent = selected?.let { it.protocol == Protocol.BITTORRENT && !it.isSimulated } == true
     LaunchedEffect(state.incoming) {
         if (state.incoming != null) screen = Screen.ADD
@@ -189,16 +203,11 @@ fun OctetApp(state: OctetState, model: OctetViewModel) {
                 )
                 Screen.ADD -> AddScreen(
                     state.submitting || state.destinationSaving, state.incoming, back,
-                    needsDestination = state.destinationTree == null && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q,
+                    needsDestination = !publicDownloads,
                 ) { source ->
-                    model.enqueue(source) {
-                        if (source.protocol != Protocol.FTP) requestNotificationsOnce()
-                        if (screen == Screen.ADD) {
-                            model.clearIncoming()
-                            history = false
-                            screen = Screen.DOWNLOADS
-                        }
-                    }
+                    pendingSource = arrayListOf(source.uri, source.name, source.protocol.name, source.selectFiles.toString())
+                    retryDestinationId = null
+                    selectedDestination = model.state.value.destinationTree
                 }
                 Screen.DETAILS -> {
                     val id = requireNotNull(selectedId)
@@ -214,7 +223,11 @@ fun OctetApp(state: OctetState, model: OctetViewModel) {
                             if (!model.state.value.destinationSaving) model.retryExport(id)
                         },
                         destinationSaving = state.destinationSaving,
-                        onChooseDestination = chooseDestination,
+                        onChooseDestination = {
+                            pendingSource = null
+                            retryDestinationId = id
+                            selectedDestination = selected?.exportTreeUri
+                        },
                         onOpenExport = { rawUris ->
                             try {
                                 val array = JSONArray(rawUris)
@@ -255,7 +268,7 @@ fun OctetApp(state: OctetState, model: OctetViewModel) {
                                 actionError = "The saved location could not be opened. Open it in Files instead."
                             }
                         },
-                        destinationLabel = destinationLabel,
+                        destinationLabel = taskDestinationLabel,
                         torrent = details,
                         statistics = state.torrentStatistics[id],
                         advanced = advanced,
@@ -291,6 +304,69 @@ fun OctetApp(state: OctetState, model: OctetViewModel) {
                 )
             }
         }
+        if (pendingSource != null || retryDestinationId != null) {
+            val retrying = retryDestinationId != null
+            AlertDialog(
+                onDismissRequest = { dismissDestinationDialog() },
+                title = { Text(if (retrying) "Choose a save destination" else "Where should this download be saved?") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        pendingSource?.getOrNull(1)?.let { SecondaryText(it) }
+                        SecondaryText(if (retrying) "This changes the destination only for this download." else "This choice applies only to this download.")
+                        Text(pendingDestinationLabel, style = MaterialTheme.typography.titleMedium)
+                        if (!publicDownloads && selectedDestination == null) {
+                            SecondaryText("Choose a folder to continue.")
+                        }
+                        if (publicDownloads && selectedDestination != null) {
+                            TextAction("Use Downloads/Octet", { selectedDestination = null })
+                        }
+                        state.destinationTree?.takeIf { it != selectedDestination }?.let { suggested ->
+                            TextAction("Use suggested folder", { selectedDestination = suggested })
+                        }
+                        TextAction(if (selectedDestination == null && !publicDownloads) "Choose folder" else "Choose another folder", {
+                            try {
+                                taskFolderPicker.launch(null)
+                            } catch (_: ActivityNotFoundException) {
+                                actionError = "No system folder picker is available."
+                            }
+                        })
+                    }
+                },
+                tonalElevation = 0.dp,
+                containerColor = MaterialTheme.colorScheme.surface,
+                confirmButton = {
+                    TextAction(
+                        if (retrying) "Retry save" else "Start download",
+                        {
+                            val tree = selectedDestination
+                            if (!hasDestinationPermission(tree)) {
+                                actionError = "Octet cannot access this folder. Choose another destination."
+                            } else {
+                                val source = pendingSource?.let {
+                                    DownloadSource(it[0], it[1], Protocol.valueOf(it[2]), it[3].toBoolean())
+                                }
+                                val retryId = retryDestinationId
+                                dismissDestinationDialog()
+                                if (retryId != null) {
+                                    model.retryExportAt(retryId, tree)
+                                } else if (source != null) {
+                                    model.enqueue(source, tree) {
+                                        if (source.protocol != Protocol.FTP) requestNotificationsOnce()
+                                        if (screen == Screen.ADD) {
+                                            model.clearIncoming()
+                                            history = false
+                                            screen = Screen.DOWNLOADS
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !state.submitting && (publicDownloads || selectedDestination != null),
+                    )
+                },
+                dismissButton = { TextAction("Cancel", { dismissDestinationDialog() }) },
+            )
+        }
         actionError?.let { message ->
             AlertDialog(
                 onDismissRequest = { actionError = null },
@@ -310,4 +386,36 @@ fun OctetApp(state: OctetState, model: OctetViewModel) {
             )
         }
     }
+}
+
+
+@Composable
+private fun resolvedDestinationLabel(tree: String?): String {
+    val context = LocalContext.current
+    val fallback = if (tree != null) "Selected folder" else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        "Downloads/Octet"
+    } else {
+        "No folder selected"
+    }
+    val label by produceState(fallback, tree) {
+        value = fallback
+        if (tree != null) {
+            val name = withContext(Dispatchers.IO) {
+                try {
+                    val uri = Uri.parse(tree)
+                    val id = DocumentsContract.getTreeDocumentId(uri)
+                    val document = DocumentsContract.buildDocumentUriUsingTree(uri, id)
+                    context.contentResolver.query(
+                        document, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null,
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+                    }
+                } catch (_: RuntimeException) {
+                    null
+                }
+            }
+            if (name != null) value = name
+        }
+    }
+    return label
 }

@@ -4,6 +4,16 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.caspianrz.octet.data.local.OctetDatabase
+import com.caspianrz.octet.data.preferences.OctetPreferences
+import com.caspianrz.octet.data.repository.DownloadRepository
+import com.caspianrz.octet.data.storage.DownloadExporter
+import com.caspianrz.octet.engine.FakeDownloadEngine
+import com.caspianrz.octet.model.DownloadSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import com.caspianrz.octet.model.DownloadState
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -49,4 +59,34 @@ class ExportMigrationTest {
             context.deleteDatabase(name)
         }
     }
+    @Test
+    fun chosenDestinationIsStoredPerDownloadNotReadFromChangingPreference() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val database = Room.inMemoryDatabaseBuilder(context, OctetDatabase::class.java).build()
+        val preferences = OctetPreferences(context)
+        val oldPreference = preferences.destinationTree.first()
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            // Simulated engine isolates the destination snapshot from any real
+            // provider access, native transfers or notification permission.
+            val preferred = "content://example/tree/default"
+            val chosen = "content://example/tree/other"
+            preferences.setDestination(preferred)
+            val repository = DownloadRepository(
+                database, preferences, FakeDownloadEngine(), scope,
+                exporter = DownloadExporter(context), stagingDirectory = context.cacheDir,
+            )
+            repository.enqueue(requireNotNull(DownloadSource.fromLink("https://example.com/custom.zip")), chosen)
+            preferences.setDestination("content://example/tree/new-default")
+            repository.enqueue(requireNotNull(DownloadSource.fromLink("https://example.com/public.zip")), null)
+            val downloads = repository.downloads.first()
+            assertEquals(chosen, downloads.single { it.displayName == "custom.zip" }.exportTreeUri)
+            assertNull(downloads.single { it.displayName == "public.zip" }.exportTreeUri)
+        } finally {
+            scope.coroutineContext[Job]?.cancelAndJoin()
+            database.close()
+            preferences.setDestination(oldPreference)
+        }
+    }
+
 }

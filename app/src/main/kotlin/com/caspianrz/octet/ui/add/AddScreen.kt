@@ -59,9 +59,9 @@ fun AddScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         PageHeader("Add download", onBack)
-        SecondaryText("Completed downloads are saved to the destination in Settings.")
+        SecondaryText("Choose where to save this download before it starts.")
         if (needsDestination) {
-            SecondaryText("This Android version needs a folder selected in Settings. You can receive files now and save them there later.")
+            SecondaryText("This Android version requires choosing a folder before starting.")
         }
         OutlinedTextField(
             value = link,

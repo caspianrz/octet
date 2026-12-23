@@ -67,10 +67,10 @@ fun SettingsScreen(
         }
         SectionDivider()
         Text("Downloads", style = MaterialTheme.typography.titleMedium)
-        SecondaryText("Save completed files to")
+        SecondaryText("Suggested folder")
         Text(destinationLabel)
         if (needsDestination) SecondaryText("Choose a folder to save completed downloads on this Android version.")
-        SecondaryText("This applies to new downloads and retried saves. Octet keeps private working files for active transfers.")
+        SecondaryText("Octet suggests this folder when you start a download. You can choose a different destination each time.")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             SecondaryText("Android does not allow choosing the root Downloads folder. Select a subfolder or use the default destination.")
         }

@@ -89,12 +89,12 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
         }
     }
 
-    fun enqueue(source: DownloadSource, onAdded: () -> Unit) {
+    fun enqueue(source: DownloadSource, treeUri: String?, onAdded: () -> Unit) {
         if (state.value.submitting) return
         mutableState.update { it.copy(submitting = true) }
         perform("Could not queue the download.") {
             try {
-                repository.enqueue(source)
+                repository.enqueue(source, treeUri)
                 onAdded()
             } finally {
                 mutableState.update { it.copy(submitting = false) }
@@ -160,6 +160,8 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
     }
 
     fun retryExport(id: String) = perform("Could not retry saving the download.") { repository.retryExport(id) }
+    fun retryExportAt(id: String, treeUri: String?) =
+        perform("Could not retry saving at the selected destination.") { repository.retryExportAt(id, treeUri) }
 
     fun setWifiOnly(enabled: Boolean) = perform("Could not save network preferences.") {
         repository.setWifiOnly(enabled)
