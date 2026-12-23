@@ -8,3 +8,6 @@
 local.properties
 *.jks
 *.keystore
+
+# Host-independent Android OpenSSL build products
+/third_party/openssl-android/
