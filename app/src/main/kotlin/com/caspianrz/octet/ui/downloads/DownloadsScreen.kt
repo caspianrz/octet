@@ -39,8 +39,10 @@ fun DownloadsScreen(
     onSettings: () -> Unit,
     onDetails: (String) -> Unit,
 ) {
-    val active = downloads.orEmpty().filterNot { it.state.isHistory }
-    val shown = if (history) downloads.orEmpty().filter { it.state.isHistory } else active
+    val (active, archived) = downloads.orEmpty().partition {
+        !it.state.isHistory || it.exportStatus == "PENDING" || it.exportStatus == "SAVING"
+    }
+    val shown = if (history) archived else active
     LazyColumn {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -77,7 +79,19 @@ fun DownloadsScreen(
             ) {
                 Text(download.displayName, style = MaterialTheme.typography.titleMedium)
                 val label = if (download.isSimulated) "Simulated · " else ""
-                SecondaryText("$label${download.state.label} · ${progressLabel(download.progress)}")
+                val transferLabel = if (!download.isSimulated && download.state == DownloadState.COMPLETED &&
+                    download.exportStatus != "SAVED") "Received" else download.state.label
+                SecondaryText("$label$transferLabel · ${progressLabel(download.progress)}")
+                if (!download.isSimulated) {
+                    when (download.exportStatus) {
+                        "SAVED" -> SecondaryText("Saved to ${download.exportLocation ?: "shared storage"}")
+                        "PENDING", "SAVING" -> SecondaryText("Saving files…")
+                        "FAILED" -> SecondaryText("Save failed · open details to retry")
+                        else -> if (download.state == DownloadState.COMPLETED || download.state == DownloadState.SEEDING) {
+                            SecondaryText("Not yet saved to a shared folder")
+                        }
+                    }
+                }
                 if (download.isSimulated) {
                     SecondaryText(speeds(download.downloadSpeed, download.uploadSpeed))
                 } else if (download.state == DownloadState.SEEDING) {

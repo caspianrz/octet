@@ -41,6 +41,15 @@ fun DetailsScreen(
     onRemove: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
+    onRetryExport: () -> Unit = {},
+    onChooseDestination: () -> Unit = {},
+    onChangeDestination: () -> Unit = {},
+    canUsePublicDestination: Boolean = false,
+    onUsePublicDestination: () -> Unit = {},
+    onRetryExportPublic: () -> Unit = {},
+    onOpenExport: (String) -> Unit = {},
+    destinationLabel: String = "",
+    destinationSaving: Boolean = false,
     torrent: TorrentDetails? = null,
     statistics: TransferUpdate? = null,
     advanced: Boolean = false,
@@ -62,14 +71,58 @@ fun DetailsScreen(
             return@Column
         }
         SecondaryText(if (download.isSimulated) "Simulated transfer · ${download.protocol.label}" else download.protocol.label)
-        Text("${download.state.label} · ${progressLabel(download.progress)}")
+        val transferLabel = if (!download.isSimulated && download.state == DownloadState.COMPLETED &&
+            download.exportStatus != "SAVED") "Received" else download.state.label
+        Text("$transferLabel · ${progressLabel(download.progress)}")
         TransferProgress(download.progress)
         val total = download.totalBytes?.let(::bytes) ?: "Unknown"
         val totalLabel = if (download.protocol == Protocol.BITTORRENT) "selected" else "total"
         SecondaryText("${bytes(download.downloadedBytes)} downloaded · $total $totalLabel")
         SecondaryText("Download speed · ${bytes(download.downloadSpeed)}/s")
         download.error?.let { SecondaryText(it) }
-        if (download.destination != null) SecondaryText("Saved in Octet’s app storage")
+        if (!download.isSimulated) {
+            when (download.exportStatus) {
+                "SAVED" -> {
+                    SecondaryText("Saved to ${download.exportLocation ?: "your selected folder"}")
+                    download.exportUris?.let { raw ->
+                        val fileCount = runCatching { org.json.JSONArray(raw).length() }.getOrDefault(0)
+                        if (fileCount in 1..1000) TextAction(
+                            if (fileCount == 1) "Open file" else "Share files",
+                            { onOpenExport(raw) },
+                        )
+                        if (fileCount > 1000) SecondaryText("Find the exported files in the saved folder.")
+                    }
+                }
+                "PENDING", "SAVING" -> SecondaryText("Transfer received · saving to $destinationLabel")
+                "FAILED" -> {
+                    Text("Could not save files")
+                    SecondaryText(download.exportError ?: "Retry the save or choose a writable destination.")
+                    SecondaryText("Octet does not delete private source files when a save fails.")
+                    SecondaryText("Retry destination · $destinationLabel")
+                    if (destinationSaving) SecondaryText("Updating destination…")
+                    TextAction("Choose another folder and retry", onChooseDestination, !destinationSaving)
+                    if (canUsePublicDestination) {
+                        TextAction("Use Downloads/Octet and retry", onRetryExportPublic, !destinationSaving)
+                    }
+                    TextAction("Retry save", onRetryExport, !destinationSaving)
+                }
+                else -> {
+                    SecondaryText("Save destination · $destinationLabel")
+                    if (download.state == DownloadState.COMPLETED || download.state == DownloadState.SEEDING) {
+                        SecondaryText("Received in Octet’s storage · not yet saved to a shared folder")
+                        SecondaryText("Waiting for Octet to prepare the save.")
+                    } else if (!download.state.isHistory && download.state != DownloadState.FINALIZING) {
+                        TextAction("Change save folder", onChangeDestination, !destinationSaving)
+                        if (canUsePublicDestination) {
+                            TextAction("Use Downloads/Octet", onUsePublicDestination, !destinationSaving)
+                        }
+                        if (download.destination != null) {
+                            SecondaryText("Working files are in Octet’s private storage")
+                        }
+                    }
+                }
+            }
+        }
         download.remainingSeconds?.let { SecondaryText("Estimated time remaining · ${it.seconds}") }
         if (download.protocol == Protocol.BITTORRENT) {
             SectionDivider()
@@ -92,7 +145,7 @@ fun DetailsScreen(
                 TextAction("Cancel download", onCancel)
             }
             if (realTorrent && !download.state.isHistory) TextAction("Choose files", onFiles, torrent?.files?.isNotEmpty() == true)
-            TextAction("Remove", { confirmRemove = true })
+            TextAction("Remove", { confirmRemove = true }, download.exportStatus != "PENDING" && download.exportStatus != "SAVING")
         }
         if (realTorrent && !download.state.isHistory) {
             TextAction(if (advanced) "Hide advanced details" else "Advanced details", onAdvanced)
@@ -127,7 +180,7 @@ fun DetailsScreen(
             AlertDialog(
                 onDismissRequest = { confirmRemove = false },
                 title = { Text("Remove download?") },
-                text = { Text("This removes ${download.displayName} from the list.") },
+                text = { Text("This removes ${download.displayName} from the list. Files saved to a shared folder remain there.") },
                 tonalElevation = 0.dp,
                 containerColor = MaterialTheme.colorScheme.surface,
                 confirmButton = {
@@ -136,7 +189,7 @@ fun DetailsScreen(
                         onRemove(false)
                     })
                     if (realTorrent && download.destination != null) {
-                        TextAction("Remove and delete files", {
+                        TextAction("Remove and delete private files", {
                             confirmRemove = false
                             onRemove(true)
                         })

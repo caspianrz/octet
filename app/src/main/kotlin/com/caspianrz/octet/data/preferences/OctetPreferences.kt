@@ -21,6 +21,20 @@ class OctetPreferences(context: Context) {
     private val store = context.applicationContext.settings
     private val appearanceKey = stringPreferencesKey("appearance")
 
+    private val notificationPermissionRequestedKey = booleanPreferencesKey("notification_permission_requested")
+    val notificationPermissionRequested = store.data.map { it[notificationPermissionRequestedKey] ?: false }
+
+    suspend fun markNotificationPermissionRequested() {
+        store.edit { it[notificationPermissionRequestedKey] = true }
+    }
+
+    private val destinationKey = stringPreferencesKey("destination_tree")
+    val destinationTree = store.data.map { it[destinationKey] }
+
+    suspend fun setDestination(treeUri: String?) {
+        store.edit { if (treeUri == null) it.remove(destinationKey) else it[destinationKey] = treeUri }
+    }
+
     private val wifiOnlyKey = booleanPreferencesKey("wifi_only")
     val wifiOnly = store.data.map { it[wifiOnlyKey] ?: false }
 

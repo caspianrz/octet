@@ -1,6 +1,7 @@
 package com.caspianrz.octet
 
 import com.caspianrz.octet.engine.FakeDownloadEngine
+import com.caspianrz.octet.engine.TransferUpdate
 import com.caspianrz.octet.model.DownloadSource
 import com.caspianrz.octet.model.DownloadState
 import com.caspianrz.octet.model.Protocol
@@ -36,6 +37,23 @@ class DownloadTest {
         assertNull(torrent.copy(totalBytes = null).progress)
         assertNull(torrent.copy(downloadSpeed = 0).remainingSeconds)
         assertEquals(1f, requireNotNull(torrent.copy(state = DownloadState.COMPLETED).progress), 0f)
+    }
+
+    @Test
+    fun nativeUpdatesKeepTheDurableExportRecord() {
+        val original = FakeDownloadEngine.samples(0).first { it.protocol == Protocol.BITTORRENT }.copy(
+            exportStatus = "SAVED", exportManifest = "[\"file.bin\"]",
+            exportLocation = "Downloads/Octet/file.bin", exportUris = "[\"content://downloads/file\"]",
+        )
+        val update = TransferUpdate(
+            original.id, DownloadState.SEEDING, original.displayName, 100, 100, 0,
+            null, "/private/staging", uploadedBytes = 200,
+        ).applyTo(original)
+        assertEquals("SAVED", update.exportStatus)
+        assertEquals(original.exportManifest, update.exportManifest)
+        assertEquals(original.exportUris, update.exportUris)
+        assertEquals(original.exportLocation, update.exportLocation)
+        assertEquals(200L, update.uploadedBytes)
     }
 
     @Test

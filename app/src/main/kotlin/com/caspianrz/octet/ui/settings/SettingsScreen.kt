@@ -1,5 +1,6 @@
 package com.caspianrz.octet.ui.settings
 
+import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +24,7 @@ import com.caspianrz.octet.model.TorrentSettings
 import com.caspianrz.octet.ui.components.PageHeader
 import com.caspianrz.octet.ui.components.SecondaryText
 import com.caspianrz.octet.ui.components.SectionDivider
+import com.caspianrz.octet.ui.components.TextAction
 import com.caspianrz.octet.ui.theme.TouchTarget
 
 @Composable
@@ -35,6 +37,14 @@ fun SettingsScreen(
     onTorrentSettings: (TorrentSettings) -> Unit,
     wifiOnly: Boolean,
     onWifiOnly: (Boolean) -> Unit,
+    destinationLabel: String,
+    destinationSaving: Boolean,
+    canResetDestination: Boolean,
+    onChooseDestination: () -> Unit,
+    onResetDestination: () -> Unit,
+    needsDestination: Boolean,
+    notificationsEnabled: Boolean,
+    onManageNotifications: () -> Unit,
 ) {
     Column(
         Modifier.verticalScroll(rememberScrollState()),
@@ -55,14 +65,28 @@ fun SettingsScreen(
                 }
             }
         }
-        SettingSection("Downloads", "Destination and queue controls are planned.")
+        SectionDivider()
+        Text("Downloads", style = MaterialTheme.typography.titleMedium)
+        SecondaryText("Suggested folder")
+        Text(destinationLabel)
+        if (needsDestination) SecondaryText("Choose a folder to save completed downloads on this Android version.")
+        SecondaryText("New downloads start with this destination. You can change the save folder while a download is active.")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            SecondaryText("Android does not allow choosing the root Downloads folder. Select a subfolder or use the default destination.")
+        }
+        if (destinationSaving) SecondaryText("Updating destination…")
+        TextAction("Choose folder", onChooseDestination, !destinationSaving)
+        if (canResetDestination) TextAction("Use default Downloads folder", onResetDestination, !destinationSaving)
         SectionDivider()
         Text("BitTorrent", style = MaterialTheme.typography.titleMedium)
         TorrentSettingsFields(torrentSettings, onTorrentSettings)
         SectionDivider()
         Text("Network", style = MaterialTheme.typography.titleMedium)
         Toggle("Download and seed over Wi-Fi only", wifiOnly, onWifiOnly)
-        SettingSection("Notifications", "Transfer notifications are planned.")
+        SectionDivider()
+        Text("Notifications", style = MaterialTheme.typography.titleMedium)
+        SecondaryText(if (notificationsEnabled) "Transfer progress and results" else "Transfer notifications are off")
+        TextAction(if (notificationsEnabled) "Manage notifications" else "Enable notifications", onManageNotifications)
         SettingSection("About", "Native engine · ${engineVersion ?: "Loading…"}")
     }
 }
