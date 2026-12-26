@@ -1,6 +1,9 @@
 package com.caspianrz.octet.data.repository
 
 import android.database.SQLException
+import com.caspianrz.octet.background.TransferWork
+import com.caspianrz.octet.background.PendingNativeWork
+import com.caspianrz.octet.data.storage.ExportSuspendedException
 import androidx.room.withTransaction
 import com.caspianrz.octet.data.local.DownloadRow
 import com.caspianrz.octet.data.local.OctetDatabase
@@ -23,9 +26,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
@@ -49,12 +54,16 @@ class DownloadRepository(
     private val exporter: DownloadExporter,
     private val stagingDirectory: File,
     private val wifiConnected: Flow<Boolean> = flowOf(false),
+    private val executionAllowed: StateFlow<Boolean> = MutableStateFlow(true),
 ) {
     private val dao = database.downloads()
     private val mutex = Mutex()
     private val live = mutableSetOf<String>()
     private var initialized = false
     private val exporting = mutableSetOf<String>()
+    private val work = MutableStateFlow<TransferWork?>(null)
+    private val pendingNative = PendingNativeWork()
+    internal val foregroundWork = work.asStateFlow()
     val destinationTree = preferences.destinationTree
     val notificationPermissionRequested = preferences.notificationPermissionRequested
 
@@ -71,10 +80,16 @@ class DownloadRepository(
 
     init {
         applicationScope.launch(Dispatchers.IO) {
-            combine(wifiOnly, wifiConnected) { restrict, connected -> !restrict || connected }
-                .distinctUntilChanged().collect { allowed ->
-                    mutex.withLock { engine.setNetworkAllowed(allowed) }
+            combine(wifiOnly, wifiConnected, executionAllowed) { restrict, connected, permitted ->
+                permitted && (!restrict || connected)
+            }
+                .distinctUntilChanged()
+                .map { allowed ->
+                    mutex.withLock { engine.setNetworkAllowed(allowed && executionAllowed.value) }
                 }
+                .retryWhen { cause, _ ->
+                    if (cause is IOException) { delay(250); true } else false
+                }.collect { }
         }
         applicationScope.launch(Dispatchers.IO) {
             var changedOnly = true
@@ -82,7 +97,10 @@ class DownloadRepository(
                 try {
                     mutex.withLock {
                         if (live.isNotEmpty()) syncTransfers(changedOnly)
-                        if (initialized) scheduleExports()
+                        if (initialized) {
+                            scheduleExports()
+                            publishWork()
+                        }
                     }
                     changedOnly = true
                 } catch (_: SQLException) {
@@ -123,7 +141,9 @@ class DownloadRepository(
     }
 
     suspend fun resume(id: String) = update(id) { download ->
-        if (download.state == DownloadState.PAUSED) engine.resume(download) else download
+        if (download.state == DownloadState.PAUSED) {
+            engine.resume(download).also { pendingNative.reserve(download) }
+        } else download
     }
 
     suspend fun cancel(id: String) = update(id) { download ->
@@ -134,6 +154,7 @@ class DownloadRepository(
         val download = dao.find(id)?.download ?: return@modify
         if (download.state != DownloadState.FAILED || download.isSimulated) return@modify
         val updated = engine.retry(download, id in live)
+        pendingNative.reserve(download)
         if (updated != download) {
             live.add(id)
             dao.update(DownloadRow(updated))
@@ -149,6 +170,7 @@ class DownloadRepository(
             engine.remove(id)
         }
         live.remove(id)
+        pendingNative.remove(id)
         torrentUpdates.update { it - id }
         dao.remove(id)
     }
@@ -159,20 +181,32 @@ class DownloadRepository(
 
     suspend fun priorities(id: String, values: Map<Int, FilePriority>) = modify {
         if (id in exporting) throw IOException("Wait until Octet finishes saving the selected files.")
-        if (id in live) engine.priorities(id, values)
+        if (id in live) {
+            engine.priorities(id, values)
+            dao.find(id)?.download?.let(pendingNative::reserve)
+        }
     }
 
     suspend fun recheck(id: String) = modify {
         if (id in exporting) throw IOException("Wait until Octet finishes saving the selected files.")
-        if (id in live) engine.recheck(id)
+        if (id in live) {
+            engine.recheck(id)
+            dao.find(id)?.download?.let(pendingNative::reserve)
+        }
     }
 
     suspend fun reannounce(id: String) = modify {
-        if (id in live) engine.reannounce(id)
+        if (id in live) {
+            engine.reannounce(id)
+            dao.find(id)?.download?.let(pendingNative::reserve)
+        }
     }
 
     suspend fun torrentOptions(id: String, sequential: Boolean, settings: TorrentSettings) = modify {
-        if (id in live) engine.torrentOptions(id, sequential, settings)
+        if (id in live) {
+            engine.torrentOptions(id, sequential, settings)
+            dao.find(id)?.download?.let(pendingNative::reserve)
+        }
     }
 
     suspend fun setTorrentSettings(settings: TorrentSettings) = modify {
@@ -181,7 +215,7 @@ class DownloadRepository(
     }
 
     suspend fun setWifiOnly(enabled: Boolean) = modify {
-        engine.setNetworkAllowed(!enabled || wifiConnected.first())
+        engine.setNetworkAllowed(executionAllowed.value && (!enabled || wifiConnected.first()))
         preferences.setWifiOnly(enabled)
     }
 
@@ -228,7 +262,7 @@ class DownloadRepository(
     private suspend fun initialize() {
         if (!initialized) {
             dao.interruptHttp()
-            engine.setNetworkAllowed(!wifiOnly.first() || wifiConnected.first())
+            engine.setNetworkAllowed(executionAllowed.value && (!wifiOnly.first() || wifiConnected.first()))
             engine.configureTorrents(torrentSettings.first())
             for (row in dao.recoverableTorrents()) {
                 val download = row.download
@@ -242,6 +276,18 @@ class DownloadRepository(
             }
             initialized = true
             scheduleExports()
+            publishWork()
+        }
+    }
+
+    private suspend fun publishWork() {
+        try {
+            work.value = TransferWork.from(dao.activeWork().map(DownloadRow::download))
+                .copy(starting = pendingNative.count())
+        } catch (error: SQLException) {
+            // Do not publish a false idle snapshot after a failed observation.
+            if (work.value?.active != true) work.value = null
+            throw error
         }
     }
 
@@ -253,6 +299,7 @@ class DownloadRepository(
             for (update in updates) {
                 if (update.id !in live) continue
                 val row = dao.find(update.id) ?: continue
+                pendingNative.observe(update.id, update.state)
                 var download = update.applyTo(row.download)
                 if (readyToExport(download) && download.exportStatus == null)
                     download = prepareExport(download)
@@ -267,6 +314,7 @@ class DownloadRepository(
         for (id in finished) {
             engine.remove(id)
             live.remove(id)
+            pendingNative.remove(id)
         }
     }
 
@@ -316,7 +364,9 @@ class DownloadRepository(
     }
 
     private suspend fun scheduleExports() {
+        if (!executionAllowed.value) return
         for (row in dao.pendingExports()) {
+            if (!executionAllowed.value) return
             var download = row.download
             if (download.isSimulated || download.id in exporting) continue
             if (download.exportManifest == null) {
@@ -335,9 +385,13 @@ class DownloadRepository(
                 val result = try {
                     val manifest = JSONArray(snapshot.exportManifest)
                     val paths = List(manifest.length()) { manifest.getString(it) }
-                    val exported = exporter.export(snapshot.id, stagingRoot(snapshot), paths, snapshot.exportTreeUri)
+                    val exported = exporter.export(snapshot.id, stagingRoot(snapshot), paths, snapshot.exportTreeUri) {
+                        executionAllowed.value
+                    }
                     snapshot.copy(exportStatus = "SAVED", exportLocation = exported.location,
                         exportUris = JSONArray(exported.uris).toString(), exportError = null)
+                } catch (_: ExportSuspendedException) {
+                    snapshot.copy(exportStatus = "PENDING", exportError = null)
                 } catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     snapshot.copy(exportStatus = "FAILED", exportError = error.message
@@ -356,6 +410,7 @@ class DownloadRepository(
                             // The durable export journal lets a subsequent sync recover this result.
                         } finally {
                             exporting.remove(snapshot.id)
+                            runCatching { publishWork() }
                         }
                     }
                 }
@@ -366,7 +421,11 @@ class DownloadRepository(
     private suspend fun modify(action: suspend () -> Unit) = withContext(Dispatchers.IO + NonCancellable) {
         mutex.withLock {
             initialize()
-            action()
+            try { action() } finally {
+                // A failed observation must not turn a successfully submitted
+                // native command into a reported failure. Polling retries it.
+                try { publishWork() } catch (_: SQLException) { }
+            }
         }
     }
 

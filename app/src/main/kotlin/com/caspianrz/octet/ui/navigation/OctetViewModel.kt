@@ -1,6 +1,9 @@
 package com.caspianrz.octet.ui.navigation
 
 import android.database.SQLException
+import com.caspianrz.octet.background.ForegroundTransfers
+import com.caspianrz.octet.background.BackgroundStartException
+import com.caspianrz.octet.model.Protocol
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.caspianrz.octet.data.preferences.Appearance
@@ -33,7 +36,10 @@ data class OctetState(
     val torrentStatistics: Map<String, TransferUpdate> = emptyMap(),
 )
 
-class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
+class OctetViewModel internal constructor(
+    private val repository: DownloadRepository,
+    private val foregroundTransfers: ForegroundTransfers,
+) : ViewModel() {
     private val mutableState = MutableStateFlow(OctetState())
     val state = mutableState.asStateFlow()
 
@@ -94,7 +100,8 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
         mutableState.update { it.copy(submitting = true) }
         perform("Could not queue the download.") {
             try {
-                repository.enqueuePreferred(source)
+                if (source.protocol == Protocol.FTP) repository.enqueuePreferred(source)
+                else foregroundTransfers.protect { repository.enqueuePreferred(source) }
                 onAdded()
             } finally {
                 mutableState.update { it.copy(submitting = false) }
@@ -104,11 +111,11 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
 
     fun pause(id: String) = perform("Could not pause the download.") { repository.pause(id) }
 
-    fun resume(id: String) = perform("Could not resume the download.") { repository.resume(id) }
+    fun resume(id: String) = perform("Could not resume the download.") { protectReal(id) { repository.resume(id) } }
 
     fun cancel(id: String) = perform("Could not cancel the download.") { repository.cancel(id) }
 
-    fun retry(id: String) = perform("Could not retry the download.") { repository.retry(id) }
+    fun retry(id: String) = perform("Could not retry the download.") { protectReal(id) { repository.retry(id) } }
 
     fun remove(id: String, deleteFiles: Boolean, onRemoved: () -> Unit) = perform("Could not remove the download.") {
         repository.remove(id, deleteFiles)
@@ -131,16 +138,16 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
 
     fun priorities(id: String, values: Map<Int, FilePriority>, onSaved: () -> Unit) =
         perform("Could not set file priorities.") {
-            repository.priorities(id, values)
+            protectReal(id) { repository.priorities(id, values) }
             onSaved()
         }
 
-    fun recheck(id: String) = perform("Could not recheck the torrent.") { repository.recheck(id) }
+    fun recheck(id: String) = perform("Could not recheck the torrent.") { protectReal(id) { repository.recheck(id) } }
 
-    fun reannounce(id: String) = perform("Could not contact trackers.") { repository.reannounce(id) }
+    fun reannounce(id: String) = perform("Could not contact trackers.") { protectReal(id) { repository.reannounce(id) } }
 
     fun torrentOptions(id: String, sequential: Boolean, settings: TorrentSettings) =
-        perform("Could not update torrent options.") { repository.torrentOptions(id, sequential, settings) }
+        perform("Could not update torrent options.") { protectReal(id) { repository.torrentOptions(id, sequential, settings) } }
 
     fun markNotificationPermissionRequested() = perform("Could not save notification preference.") {
         repository.markNotificationPermissionRequested()
@@ -164,10 +171,10 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
             repository.changeDestination(id, treeUri)
         }
 
-    fun retryExport(id: String) = perform("Could not retry saving the download.") { repository.retryExport(id) }
+    fun retryExport(id: String) = perform("Could not retry saving the download.") { protectReal(id) { repository.retryExport(id) } }
     fun retryExportAt(id: String, treeUri: String?) =
         changeTaskDestination("Could not retry saving at the selected destination.") {
-            repository.retryExportAt(id, treeUri)
+            protectReal(id) { repository.retryExportAt(id, treeUri) }
         }
 
     private fun changeTaskDestination(error: String, action: suspend () -> Unit) {
@@ -202,12 +209,19 @@ class OctetViewModel(private val repository: DownloadRepository) : ViewModel() {
         mutableState.update { it.copy(error = message) }
     }
 
+    private suspend fun protectReal(id: String, action: suspend () -> Unit) {
+        if (state.value.downloads?.find { it.id == id }?.isSimulated == true) action()
+        else foregroundTransfers.protect(action)
+    }
+
     private fun perform(error: String, action: suspend () -> Unit) {
         viewModelScope.launch {
             try {
                 action()
             } catch (_: SQLException) {
                 report(error)
+            } catch (failure: BackgroundStartException) {
+                report(failure.message ?: error)
             } catch (_: IOException) {
                 report(error)
             }

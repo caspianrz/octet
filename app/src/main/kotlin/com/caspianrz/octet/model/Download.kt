@@ -7,7 +7,7 @@ enum class Protocol(val label: String) {
 enum class DownloadState(val label: String) {
     QUEUED("Queued"), RESOLVING("Resolving"), DOWNLOADING("Downloading"),
     FETCHING_METADATA("Fetching metadata"), AWAITING_FILE_SELECTION("Choose files"),
-    WAITING_FOR_NETWORK("Waiting for Wi-Fi"), PAUSED("Paused"), RETRYING("Retrying"), FINALIZING("Finalizing"), CHECKING("Checking"), SEEDING("Seeding"),
+    WAITING_FOR_NETWORK("Waiting for network"), PAUSED("Paused"), RETRYING("Retrying"), FINALIZING("Finalizing"), CHECKING("Checking"), SEEDING("Seeding"),
     COMPLETED("Completed"), FAILED("Failed"), CANCELLED("Cancelled");
 
     val isHistory: Boolean

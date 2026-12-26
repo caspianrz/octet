@@ -18,6 +18,8 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 
+internal class ExportSuspendedException : IOException("Background saving suspended")
+
 data class ExportResult(val uris: List<String>, val location: String)
 
 /**
@@ -39,7 +41,9 @@ class DownloadExporter(context: Context) {
 
     @Synchronized
     @Throws(IOException::class)
-    fun export(id: String, stagingRoot: File, relativePaths: List<String>, treeUri: String? = null): ExportResult {
+    fun export(id: String, stagingRoot: File, relativePaths: List<String>, treeUri: String? = null, permitted: () -> Boolean = { true }): ExportResult {
+        fun checkPermission() { if (!permitted()) throw ExportSuspendedException() }
+        checkPermission()
         val journalFile = journalFile(id)
         val previous = readJournal(journalFile)
         if (previous?.complete == true) return previous.result()
@@ -65,12 +69,15 @@ class DownloadExporter(context: Context) {
         try {
             if (tree == null) {
                 for (file in staged) {
+                    checkPermission()
                     val entry = createMediaEntry(file.relative)
                     record(journal, journalFile, entry, media = true)
-                    copy(file, Uri.parse(entry.uri))
+                    copy(file, Uri.parse(entry.uri), permitted)
                 }
+                checkPermission()
                 // Files are invisible to other apps until every source has copied.
                 journal.entries.forEach {
+                    checkPermission()
                     val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
                     if (resolver.update(Uri.parse(it.uri), values, null, null) != 1) {
                         throw IOException("Could not publish downloaded file.")
@@ -80,6 +87,7 @@ class DownloadExporter(context: Context) {
                 val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
                 val directories = mutableMapOf("" to root)
                 for (file in staged) {
+                    checkPermission()
                     val parts = file.relative.split('/')
                     var prefix = ""
                     for (part in parts.dropLast(1)) {
@@ -89,9 +97,10 @@ class DownloadExporter(context: Context) {
                     }
                     val entry = createSafEntry(tree, directories.getValue(prefix), parts.last(), directories.values + journal.entries.map { Uri.parse(it.uri) })
                     record(journal, journalFile, entry, media = false)
-                    copy(file, Uri.parse(entry.uri))
+                    copy(file, Uri.parse(entry.uri), permitted)
                 }
             }
+            checkPermission()
             journal.location = if (journal.entries.size == 1) {
                 journal.entries.single().label
             } else if (tree == null) {
@@ -112,6 +121,7 @@ class DownloadExporter(context: Context) {
             } catch (cleanup: Exception) {
                 throw IOException("Could not finish saving or clean up all partial copies. Restore folder access and retry. Source files are kept.", error)
             }
+            if (error is ExportSuspendedException) throw error
             throw IOException(
                 if (error is SecurityException) "Download folder access was lost. Choose the folder again in Settings."
                 else "Could not save download: ${error.message ?: "storage unavailable"}",
@@ -137,10 +147,19 @@ class DownloadExporter(context: Context) {
         }
     }
 
-    private fun copy(source: StagedFile, target: Uri) {
+    private fun copy(source: StagedFile, target: Uri, permitted: () -> Boolean) {
         val copied = source.file.inputStream().use { input ->
             (resolver.openOutputStream(target, "wt") ?: throw IOException("Cannot open destination file.")).use { output ->
-                input.copyTo(output)
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                var total = 0L
+                while (true) {
+                    if (!permitted()) throw ExportSuspendedException()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    total += count
+                }
+                total
             }
         }
         if (copied != source.length || source.file.length() != source.length) {

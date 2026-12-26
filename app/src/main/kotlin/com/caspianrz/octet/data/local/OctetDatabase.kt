@@ -28,6 +28,12 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads WHERE protocol IN ('HTTP', 'BITTORRENT') AND id NOT LIKE 'sample-%' AND ((state IN ('COMPLETED', 'SEEDING') AND exportStatus IS NULL) OR exportStatus IN ('PENDING', 'SAVING'))")
     suspend fun pendingExports(): List<DownloadRow>
 
+    @Query("""SELECT * FROM downloads WHERE protocol IN ('HTTP', 'BITTORRENT') AND id NOT LIKE 'sample-%'
+        AND (state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED', 'AWAITING_FILE_SELECTION')
+            OR exportStatus IN ('PENDING', 'SAVING')
+            OR (state IN ('COMPLETED', 'SEEDING') AND exportStatus IS NULL))""")
+    suspend fun activeWork(): List<DownloadRow>
+
     @Query("SELECT * FROM downloads WHERE id = :id")
     suspend fun find(id: String): DownloadRow?
 
