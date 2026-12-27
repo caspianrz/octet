@@ -1,6 +1,7 @@
 package com.caspianrz.octet
 
 import android.app.Application
+import com.caspianrz.octet.background.ForegroundTransfers
 import android.database.SQLException
 import android.net.ConnectivityManager
 import android.net.Network
@@ -25,6 +26,8 @@ import java.io.File
 class OctetApplication : Application() {
     private val applicationScope = CoroutineScope(SupervisorJob())
 
+    internal val foregroundTransfers by lazy { ForegroundTransfers(this) }
+
     val notifications by lazy { DownloadNotifications(this) }
 
     val repository by lazy {
@@ -36,6 +39,7 @@ class OctetApplication : Application() {
             exporter = DownloadExporter(this),
             stagingDirectory = File(filesDir, "downloads"),
             wifiConnected = wifiConnected(),
+            executionAllowed = foregroundTransfers.executionAllowed,
         ).also { repository ->
             // Once the app opens its repository, keep observing transfer state
             // for the process lifetime, not just while an Activity is visible.

@@ -17,8 +17,8 @@ import com.caspianrz.octet.MainActivity
 import com.caspianrz.octet.model.Download
 
 /**
- * Observes repository snapshots while the app process is alive. Notifications do not keep
- * the process running or replace a future foreground transfer service.
+ * Per-transfer progress and result notifications; the separate TransferService owns
+ * Android foreground execution and its aggregate notification.
  */
 class DownloadNotifications(context: Context) {
     private val context = context.applicationContext
@@ -82,6 +82,24 @@ class DownloadNotifications(context: Context) {
         latest?.forEach { (id, notice) ->
             if (!notice.phase.terminal && !notice.legacyUnsaved && id !in posted) publish(id, notice)
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun backgroundLimitReached() {
+        if (!canPost(context)) return
+        val openApp = PendingIntent.getActivity(context, 0,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        try {
+            manager.notify(103, Notification.Builder(context, CHANNEL_ID)
+                .setContentTitle("Background download limit reached")
+                .setContentText("Open Octet to continue downloads and saving.")
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentIntent(openApp)
+                .setAutoCancel(true)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .build())
+        } catch (_: SecurityException) { }
     }
 
     private fun publishProgress(id: String, notice: TransferNotice) {

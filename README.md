@@ -1,14 +1,14 @@
 # Octet
 
-Octet is a minimal Android download manager for direct links. Paste an HTTP or
-HTTPS URL and choose **Start download**. The download details show live progress,
+Octet is a minimal Android download manager for direct links and BitTorrent. Paste an HTTP or
+HTTPS URL, magnet link, or choose a torrent document and start the download. The download details show live progress,
 speed, estimated time remaining, and available actions. Completed, failed, and
 cancelled transfers appear in History.
 
-Downloads are saved in Octet's internal app storage. Pause and resume work for
-the lifetime of the app process. After a process restart, interrupted downloads
-can be retried from the beginning. Magnet links and torrent documents create
-clearly labelled simulated entries.
+Downloads stage in Octet's private storage and are saved to the chosen public
+destination. HTTP pause/resume works for the lifetime of the app process; after
+a process restart interrupted HTTP downloads can be retried from the beginning.
+BitTorrent uses the native libtorrent backend and its existing recovery logic.
 
 ## Build
 
@@ -39,7 +39,7 @@ for HTTP/HTTPS, with concurrent downloads and validated byte ranges. See
 
 - The Android foundation, JNI bridge and HTTP/HTTPS engine are implemented.
 - Phase 4 introduces a libtorrent session, magnet and torrent metadata, and torrent tasks in the existing transfer model.
-- Later milestones cover background execution, durable pause and resume, shared protocol bandwidth scheduling, and export through Android's Storage Access Framework.
+- Background execution uses a single Android foreground transfer service. Future milestones include durable HTTP process-death resume and shared protocol bandwidth scheduling.
 
 ### Download destination and progress notifications
 
@@ -71,6 +71,40 @@ were selected for those historical entries.
 Enable download notifications when prompted after adding a real download or
 from Settings. Notifications show actual received bytes and a total when known,
 with transfer and save outcomes kept separate; Android 13+ can deny permission
-without preventing downloads. These notifications run while Octet's app process
-is alive. They do not introduce a foreground service or guarantee downloads
-continue after Android terminates the process.
+without preventing downloads. The per-download notifications are separate from the aggregate foreground
+service notification.
+
+### Background downloading
+
+Real HTTP and BitTorrent transfers (including seeding and saving completed
+files) start or resume through a `dataSync` foreground service. The same
+native engine continues while you leave Octet, switch apps, swipe its task
+from Recents, or lock the screen, subject to Android's power/network policies.
+The service holds a CPU wake lock only while needed. Waiting for Wi-Fi
+keeps the service eligible to resume automatically without keeping the CPU
+awake. A paused or metadata-ready torrent waiting for file selection alone
+does not keep the service running; resume/select files in Octet to continue.
+The service stops after the last real task and pending file save finish.
+
+Android 13+ does not require notification permission to run a foreground
+service; if denied, Android still exposes the service in its active-apps
+(Task Manager) UI. Grant permission to see transfer notifications in the
+notification shade. Android 15+ limits background `dataSync` foreground
+work to a combined six hours per 24-hour period (bringing Octet to the
+foreground resets that budget). When Android calls the timeout, Octet stops
+its foreground service, suspends unprotected network work and defers file
+saving. An interrupted save is rolled back using the existing export
+journal and retried after you reopen Octet; staged originals are retained.
+
+A foreground service isn't a guarantee against process termination. Force
+stop, Android's Task Manager Stop action, reboot and manufacturer battery
+restrictions may interrupt it. Octet does not start itself on boot or
+restart a stopped process. HTTP in-process checkpoints do not survive
+process death; existing torrent recovery and durable export records are
+used when you reopen Octet. Doze and connectivity restrictions may still
+delay network activity.
+
+Android documentation: [foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types),
+[timeouts](https://developer.android.com/develop/background-work/services/fgs/timeout),
+[notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission),
+and [user-initiated Stop](https://developer.android.com/develop/background-work/services/fgs/handle-user-stopping).

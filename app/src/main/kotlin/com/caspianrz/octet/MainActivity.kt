@@ -11,6 +11,9 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.caspianrz.octet.data.preferences.Appearance
@@ -21,9 +24,13 @@ import com.caspianrz.octet.ui.navigation.OctetViewModel
 import com.caspianrz.octet.ui.theme.OctetTheme
 
 class MainActivity : ComponentActivity() {
+    private var recovery: Job? = null
     private val model by viewModels<OctetViewModel> {
         viewModelFactory {
-            initializer { OctetViewModel((application as OctetApplication).repository) }
+            initializer {
+                val app = application as OctetApplication
+                OctetViewModel(app.repository, app.foregroundTransfers)
+            }
         }
     }
 
@@ -47,6 +54,34 @@ class MainActivity : ComponentActivity() {
             }
             OctetTheme(dark) { OctetApp(state, model) }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val app = application as OctetApplication
+        val work = app.repository.foregroundWork
+        app.foregroundTransfers.activityStarted(work.value)
+        // Observe while visible: recover existing real work, including a
+        // pending export scheduled just after repository initialization.
+        // An empty app launch never creates a foreground service.
+        recovery = lifecycleScope.launch {
+            work.collect { app.foregroundTransfers.ensureVisibleWork(it) }
+        }
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        // The app is definitely foreground here, including on versions that
+        // reject service starts during an earlier lifecycle transition.
+        val app = application as OctetApplication
+        app.foregroundTransfers.ensureVisibleWork(app.repository.foregroundWork.value)
+    }
+
+    override fun onStop() {
+        recovery?.cancel()
+        recovery = null
+        (application as OctetApplication).foregroundTransfers.activityStopped()
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {

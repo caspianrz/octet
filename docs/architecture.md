@@ -92,8 +92,59 @@ with an automatic migration. Legacy sample entries retain their simulated label.
 DataStore holds the appearance preference. The app records transfers interrupted
 by a process restart as failed and discards stale staging files when initializing
 the next HTTP transfer. Session-local checkpoints do not survive process death.
-There is no background execution service, notification control, or export yet.
 Android content URIs remain Android-owned and are never interpreted as native paths.
+
+## Foreground transfer lifecycle
+
+`ForegroundTransfers` coordinates a single `TransferService` from the visible
+Activity/ViewModel. User commands reserve a foreground lease and wait until the
+service is promoted before starting native work. Repository state includes
+short native-command reservations because the native worker accepts asynchronous
+commands before publishing their new state. This prevents a service idle-stop
+between Resume/Retry and the first native update. Recovery starts the service
+only for actual unfinished work, rather than every app launch.
+
+The service observes work directly from the repository's serialized database
+snapshot, not from an Activity collector. A `dataSync` foreground notification
+is mandatory even when per-download notification permission is denied. Queued,
+active, retrying, checking, saving, Wi-Fi-waiting and seeding work retains the
+service; paused, cancelled, failed, completed/saved and waiting-for-file-choice
+tasks alone do not. A bounded renewed partial wake lock is used for transfers,
+native command startup and file saves, and released when only waiting or idle.
+
+The repository only allows network and export work when an Activity is visible
+or the service is foreground. The engine's existing network-policy command
+suspends HTTP requests and the libtorrent session without losing in-process
+checkpoints. Android 15+ invokes `onTimeout` after the app's dataSync background
+budget; the service immediately leaves foreground/stops and revokes its lease.
+Exports check that lease between copy chunks and roll back partial destination
+entries via the durable journal, leaving the export pending for the next
+visible session. No boot receiver, automatic process restart or new job library
+is used. Android can still stop the process, and existing HTTP restart behavior
+is unchanged.
+
+### Device verification checklist
+
+- Start a throttled HTTP download and a legal torrent; Home, lock the screen,
+  and swipe the task from Recents. Verify file bytes continue increasing and
+  the aggregate service remains active. Open Octet from its notification.
+- Pause the last transfer; the service and wake lock should disappear after
+  the worker reports Paused. Resume and confirm the same transfer continues.
+- Enable Wi-Fi-only, disconnect/reconnect Wi-Fi while in the background;
+  verify waiting and automatic resume while the service is active.
+- Complete a download while backgrounded; verify its exported file contents,
+  per-transfer completion notice, and service exit when all work is idle.
+  Test a custom persisted folder, paused transfers, and notification denial.
+- Verify large export suspension: on Android 15+ a debug device can shorten
+  the foreground-service timeout via the official Android FGS timeout testing
+  instructions. Confirm Octet stops the service, retains staging, and resumes
+  when reopened instead of crashing or leaving incomplete public files.
+- Test Task Manager Stop / force-stop: a service must not restart itself.
+
+The host tests exercise the work classification and pending native command
+reservations. The Android instrumentation exporter test checks rollback on
+suspension and retry. A real device/emulator is required to verify system
+foreground lifecycle, actual screen-off behavior and timeout delivery.
 
 ## Phase 4
 
